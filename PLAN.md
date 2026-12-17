@@ -136,13 +136,19 @@ Each phase ends with something you can try yourself. Sizes are relative effort, 
 - Add the Mac permission prompts (Screen Recording, Microphone, Camera).
 - Confirm multi-display and computer audio on your macOS version.
 - **Done when:** the Phase 1 checks pass on the Mac. Doing this early means Mac problems surface before the rest is built on top.
+- Phase 3 was built first (on Windows) at your choice, so the Mac check also covers it: the countdown, control bar, webcam bubble, menu bar icon and shortcut. On the Mac the control bar and countdown will show in the video until the Mac way of hiding them is done.
 
-### Phase 3 — Recording comfort (medium)
+### Phase 3 — Recording comfort (medium) — built and tested on Windows
 - Countdown, floating control bar, pause/resume, discard.
 - Webcam bubble.
 - Tray / menu bar icon and keyboard shortcut.
 - Settings screen, remembered choices.
 - **Done when:** you can start, pause, resume and stop a recording without touching the main window, with the webcam bubble visible in the result.
+- Notes from building it:
+  - The bubble is in the video when you record a whole display, not when you record a single window (it is a separate window).
+  - The control bar, the countdown and SlimCap's own window are left out of the video (Windows).
+  - Closing the window keeps SlimCap in the tray; "Quit SlimCap" is in the tray menu. This can be turned off in Settings.
+  - Starting from the tray or shortcut uses the last display, microphone and sound choices; if that display is gone, the main display.
 
 ### Phase 4 — Library (small to medium)
 - Recording grid with thumbnails, rename, delete, show in folder, copy file.

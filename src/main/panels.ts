@@ -1,0 +1,178 @@
+import { BrowserWindow, screen, type Display, type WebContents } from 'electron'
+import type { BubbleConfig, Settings } from '../shared/api'
+import { preloadPath } from './paths'
+import { pageUrl } from './security'
+
+// The small floating windows: the 3-2-1 countdown, the control bar, and the webcam bubble.
+// The countdown and bar are left out of recordings (Windows); the bubble is meant to be recorded.
+
+const BAR_WIDTH = 340
+const BAR_HEIGHT = 56
+const COUNTDOWN_SIZE = 240
+const BUBBLE_SIZES: Record<Settings['bubbleSize'], number> = { small: 160, medium: 240, large: 320 }
+
+let countdownWin: BrowserWindow | null = null
+let barWin: BrowserWindow | null = null
+let bubbleWin: BrowserWindow | null = null
+let bubbleConfig: BubbleConfig | null = null
+
+function panelWindow(bounds: Electron.Rectangle, opts: { focusable: boolean; page: string }): BrowserWindow {
+  const win = new BrowserWindow({
+    ...bounds,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: opts.focusable,
+    webPreferences: {
+      preload: preloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false
+    }
+  })
+  // Above everything else, including full-screen apps.
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  void win.loadURL(`${pageUrl('panel')}#${opts.page}`)
+  return win
+}
+
+/** The display a recording is on: the chosen screen, or for a window, the display under the mouse. */
+export function displayFor(displayId: string | undefined): Display {
+  const all = screen.getAllDisplays()
+  return (
+    (displayId ? all.find((d) => String(d.id) === displayId) : undefined) ??
+    screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  )
+}
+
+function centeredIn(area: Electron.Rectangle, width: number, height: number): Electron.Rectangle {
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height
+  }
+}
+
+// ---- countdown ----
+
+/** Shows 3-2-1 in the middle of the display. Resolves when it has finished, or at once if cancelled. */
+export function runCountdown(display: Display, seconds: number): { done: Promise<void>; cancel: () => void } {
+  closeCountdown()
+  const endsAt = Date.now() + seconds * 1000
+  const win = panelWindow(centeredIn(display.workArea, COUNTDOWN_SIZE, COUNTDOWN_SIZE), {
+    focusable: false,
+    page: `countdown=${endsAt}`
+  })
+  win.setContentProtection(true)
+  win.setIgnoreMouseEvents(true)
+  win.once('ready-to-show', () => win.showInactive())
+  countdownWin = win
+
+  let timer: NodeJS.Timeout | null = null
+  let finish: () => void = () => undefined
+  const done = new Promise<void>((resolve) => {
+    finish = () => {
+      if (timer) clearTimeout(timer)
+      timer = null
+      closeCountdown()
+      resolve()
+    }
+    timer = setTimeout(finish, seconds * 1000)
+  })
+  return { done, cancel: () => finish() }
+}
+
+export function closeCountdown(): void {
+  if (countdownWin && !countdownWin.isDestroyed()) countdownWin.destroy()
+  countdownWin = null
+}
+
+// ---- control bar ----
+
+export function showBar(display: Display): void {
+  hideBar()
+  const area = display.workArea
+  const win = panelWindow(
+    {
+      x: Math.round(area.x + (area.width - BAR_WIDTH) / 2),
+      y: Math.round(area.y + area.height - BAR_HEIGHT - 28),
+      width: BAR_WIDTH,
+      height: BAR_HEIGHT
+    },
+    { focusable: true, page: 'bar' }
+  )
+  // Set before it is first drawn: Windows applies it from the next frame on.
+  win.setContentProtection(true)
+  win.once('ready-to-show', () => win.showInactive())
+  barWin = win
+}
+
+export function hideBar(): void {
+  if (barWin && !barWin.isDestroyed()) barWin.destroy()
+  barWin = null
+}
+
+export function barContents(): WebContents | null {
+  return barWin && !barWin.isDestroyed() ? barWin.webContents : null
+}
+
+// ---- webcam bubble ----
+
+export function setBubble(config: BubbleConfig | null): void {
+  bubbleConfig = config
+  if (!config) {
+    if (bubbleWin && !bubbleWin.isDestroyed()) bubbleWin.destroy()
+    bubbleWin = null
+    return
+  }
+  const size = BUBBLE_SIZES[config.size]
+  if (bubbleWin && !bubbleWin.isDestroyed()) {
+    // Keep the bottom-left corner where the user put it while changing size.
+    const b = bubbleWin.getBounds()
+    bubbleWin.setBounds({ x: b.x, y: b.y + b.height - size, width: size, height: size })
+    bubbleWin.webContents.send('bubble:config', config)
+    return
+  }
+  const area = screen.getPrimaryDisplay().workArea
+  const win = panelWindow(
+    { x: area.x + 32, y: area.y + area.height - size - 32, width: size, height: size },
+    { focusable: true, page: 'bubble' }
+  )
+  win.webContents.on('did-finish-load', () => {
+    if (bubbleWin === win) win.webContents.send('bubble:config', bubbleConfig)
+  })
+  win.once('ready-to-show', () => win.showInactive())
+  win.on('closed', () => {
+    if (bubbleWin === win) bubbleWin = null
+  })
+  bubbleWin = win
+}
+
+export function bubbleContents(): WebContents | null {
+  return bubbleWin && !bubbleWin.isDestroyed() ? bubbleWin.webContents : null
+}
+
+export function moveBubble(x: number, y: number): void {
+  if (!bubbleWin || bubbleWin.isDestroyed() || !Number.isFinite(x) || !Number.isFinite(y)) return
+  const { width, height } = bubbleWin.getBounds()
+  // setBounds with the size keeps Windows from growing the window when it crosses displays with different scaling.
+  bubbleWin.setBounds({ x: Math.round(x), y: Math.round(y), width, height })
+}
+
+/** SlimCap's own floating windows, left out of the "Windows" list in the picker. */
+export function panelSourceIds(): string[] {
+  return [countdownWin, barWin, bubbleWin]
+    .filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
+    .map((w) => w.getMediaSourceId())
+}

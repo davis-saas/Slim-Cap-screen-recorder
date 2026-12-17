@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { AppInfo, CaptureSource, RecordingResult, RecordingState, RecoveryReport } from '../../shared/api'
+import type {
+  AppInfo,
+  CaptureSource,
+  RecordingResult,
+  RecordingState,
+  RecoveryReport,
+  Settings
+} from '../../shared/api'
 
 const api = window.slimcap
 
@@ -21,26 +28,43 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
+function cleanError(err: unknown): string {
+  return String((err as Error)?.message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
 const NO_MIC = '__none__'
-const prefs = {
-  get mic(): string {
-    return localStorage.getItem('slimcap.mic') ?? ''
-  },
-  set mic(v: string) {
-    localStorage.setItem('slimcap.mic', v)
-  },
-  get source(): string {
-    return localStorage.getItem('slimcap.source') ?? ''
-  },
-  set source(v: string) {
-    localStorage.setItem('slimcap.source', v)
-  },
-  get systemAudio(): boolean {
-    return localStorage.getItem('slimcap.systemAudio') !== 'false'
-  },
-  set systemAudio(v: boolean) {
-    localStorage.setItem('slimcap.systemAudio', String(v))
-  }
+const NO_CAMERA = '__none__'
+
+/** Phase 1 kept the mic and display choice in the window's own storage. Moved once into the settings file. */
+async function migrateOldPrefs(): Promise<void> {
+  const mic = localStorage.getItem('slimcap.mic')
+  const source = localStorage.getItem('slimcap.source')
+  const sys = localStorage.getItem('slimcap.systemAudio')
+  if (mic === null && source === null && sys === null) return
+  await api.updateSettings({
+    ...(mic !== null ? { micDeviceId: mic === NO_MIC ? null : mic } : {}),
+    ...(source ? { lastSourceId: source } : {}),
+    ...(sys !== null ? { systemAudio: sys !== 'false' } : {})
+  })
+  localStorage.removeItem('slimcap.mic')
+  localStorage.removeItem('slimcap.source')
+  localStorage.removeItem('slimcap.systemAudio')
+}
+
+/** Lists microphones or cameras and keeps the list current when devices are plugged in or out. */
+function useDevices(kind: MediaDeviceKind): MediaDeviceInfo[] {
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
+  useEffect(() => {
+    const load = (): void => {
+      void navigator.mediaDevices.enumerateDevices().then((all) => {
+        setDevices(all.filter((d) => d.kind === kind && d.deviceId !== 'communications'))
+      })
+    }
+    load()
+    navigator.mediaDevices.addEventListener('devicechange', load)
+    return () => navigator.mediaDevices.removeEventListener('devicechange', load)
+  }, [kind])
+  return devices
 }
 
 // ---- app ----
@@ -49,39 +73,79 @@ export default function App(): React.JSX.Element {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [state, setState] = useState<RecordingState>({ status: 'idle' })
   const [recovery, setRecovery] = useState<RecoveryReport | null>(null)
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [showSettings, setShowSettings] = useState(false)
 
   useEffect(() => {
     void api.getAppInfo().then(setInfo)
     void api.getRecordingState().then(setState)
     void api.getRecovery().then(setRecovery)
+    void migrateOldPrefs()
+      .catch(() => undefined)
+      .then(() => api.getSettings())
+      .then(setSettings)
     const offState = api.onRecordingState(setState)
     const offRecovery = api.onRecovery(setRecovery)
+    const offSettings = api.onSettings((s) => {
+      setSettings(s)
+      // The save folder may have changed.
+      void api.getAppInfo().then(setInfo)
+    })
     return () => {
       offState()
       offRecovery()
+      offSettings()
     }
   }, [])
 
-  let body: React.JSX.Element
-  switch (state.status) {
-    case 'idle':
-      body = <SetupView info={info} />
-      break
-    case 'starting':
-      body = <BusyView title="Starting…" detail={state.sourceName} />
-      break
-    case 'recording':
-      body = <RecordingView state={state} platform={info?.platform ?? ''} />
-      break
-    case 'finishing':
-      body = <BusyView title="Saving your recording…" detail="This takes a few seconds." />
-      break
-    case 'done':
-      body = <ReviewView result={state.result} />
-      break
-    case 'error':
-      body = <ErrorView message={state.message} />
-      break
+  const busy =
+    state.status === 'starting' ||
+    state.status === 'countdown' ||
+    state.status === 'recording' ||
+    state.status === 'finishing'
+
+  // A recording started from the shortcut or tray takes over the window, and its result must not be hidden
+  // behind Settings afterwards: Settings closes whenever the recording state changes.
+  useEffect(() => {
+    setShowSettings(false)
+  }, [state.status])
+  const settingsOpen = showSettings && !busy && !!settings && !!info
+
+  // The picker stays mounted (just hidden) while Settings is open, so the display you picked is kept.
+  const setup =
+    state.status === 'idle' && settings ? (
+      <div className="view" style={settingsOpen ? { display: 'none' } : undefined}>
+        <SetupView info={info} settings={settings} />
+      </div>
+    ) : null
+
+  let body: React.JSX.Element | null = null
+  if (settingsOpen) {
+    body = <SettingsView settings={settings!} info={info!} onClose={() => setShowSettings(false)} />
+  } else {
+    switch (state.status) {
+      case 'idle':
+        body = settings ? null : <BusyView title="Loading…" detail="" />
+        break
+      case 'starting':
+        body = <BusyView title="Starting…" detail={state.sourceName} />
+        break
+      case 'countdown':
+        body = <CountdownView state={state} />
+        break
+      case 'recording':
+        body = <RecordingView state={state} platform={info?.platform ?? ''} />
+        break
+      case 'finishing':
+        body = <BusyView title="Saving your recording…" detail="This takes a few seconds." />
+        break
+      case 'done':
+        body = <ReviewView result={state.result} />
+        break
+      case 'error':
+        body = <ErrorView message={state.message} />
+        break
+    }
   }
 
   return (
@@ -91,25 +155,37 @@ export default function App(): React.JSX.Element {
           <span className="brand-dot" />
           SlimCap
         </div>
-        <button className="link" onClick={() => void api.openRecordingsFolder()}>
-          Open recordings folder
-        </button>
+        <div className="topbar-actions">
+          <button className="link" onClick={() => void api.openRecordingsFolder()}>
+            Open recordings folder
+          </button>
+          <button
+            className={`link ${settingsOpen ? 'active' : ''}`}
+            disabled={busy}
+            title={busy ? 'Available once the recording is saved' : undefined}
+            onClick={() => setShowSettings((v) => !v)}
+          >
+            Settings
+          </button>
+        </div>
       </header>
       <RecoveryBanner report={recovery} onDismiss={() => setRecovery(null)} />
-      <main className="content">{body}</main>
+      <main className="content">
+        {setup}
+        {body}
+      </main>
     </div>
   )
 }
 
 // ---- views ----
 
-function SetupView({ info }: { info: AppInfo | null }): React.JSX.Element {
+function SetupView({ info, settings }: { info: AppInfo | null; settings: Settings }): React.JSX.Element {
   const [sources, setSources] = useState<CaptureSource[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const [mics, setMics] = useState<MediaDeviceInfo[]>([])
-  const [mic, setMic] = useState<string>(prefs.mic)
-  const [systemAudio, setSystemAudio] = useState<boolean>(prefs.systemAudio)
+  const mics = useDevices('audioinput')
+  const cameras = useDevices('videoinput')
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
 
@@ -121,46 +197,48 @@ function SetupView({ info }: { info: AppInfo | null }): React.JSX.Element {
       // Keep the current pick, else the last one used, else the main display.
       setSelected((cur) => {
         if (cur && list.some((s) => s.id === cur)) return cur
-        const saved = prefs.source
+        const saved = settings.lastSourceId
         if (saved && list.some((s) => s.id === saved)) return saved
         return (list.find((s) => s.isPrimary) ?? list[0])?.id ?? null
       })
     } catch (err) {
       setLoadError((err as Error).message)
     }
+    // Only on open and Refresh: a later change of the remembered source must not move the current pick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
 
-  useEffect(() => {
-    const load = (): void => {
-      void navigator.mediaDevices.enumerateDevices().then((all) => {
-        setMics(all.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications'))
-      })
-    }
-    load()
-    navigator.mediaDevices.addEventListener('devicechange', load)
-    return () => navigator.mediaDevices.removeEventListener('devicechange', load)
-  }, [])
-
   const screens = useMemo(() => sources?.filter((s) => s.kind === 'screen') ?? [], [sources])
   const windows = useMemo(() => sources?.filter((s) => s.kind === 'window') ?? [], [sources])
-  const micKnown = mic === NO_MIC || mic === '' || mics.some((m) => m.deviceId === mic)
-  const micValue = micKnown ? mic : ''
+
+  // Microphone: null = none, '' = system default, else a device. An unplugged choice shows as the default
+  // but stays remembered, so it is used again once it is back.
+  const mic = settings.micDeviceId
+  const micKnown = mic === null || mic === '' || mics.some((m) => m.deviceId === mic)
+  const micValue = mic === null ? NO_MIC : micKnown ? mic : ''
+
+  // Camera: null = off. The stored choice is always shown as it is, even when that camera is unplugged,
+  // so the list never claims "No camera" while the bubble is on.
+  const camera = settings.cameraDeviceId
+  const cameraValue = camera === null ? NO_CAMERA : camera
+  const cameraListed = camera === null || cameras.some((c) => c.deviceId === camera)
+
+  const selectedSource = sources?.find((s) => s.id === selected)
+  const systemAudio = !!info?.systemAudioSupported && settings.systemAudio
 
   const record = async (): Promise<void> => {
     if (!selected) return
     setStarting(true)
     setStartError(null)
-    prefs.source = selected
-    prefs.systemAudio = systemAudio
     try {
       await api.startRecording({
         sourceId: selected,
         micDeviceId: micValue === NO_MIC ? null : micValue,
-        systemAudio: !!info?.systemAudioSupported && systemAudio
+        systemAudio
       })
     } catch (err) {
       setStartError(cleanError(err))
@@ -198,9 +276,8 @@ function SetupView({ info }: { info: AppInfo | null }): React.JSX.Element {
           <select
             value={micValue}
             onChange={(e) => {
-              // Saved only when you choose, so an unplugged mic is remembered for when it is back.
-              setMic(e.target.value)
-              prefs.mic = e.target.value
+              const v = e.target.value
+              void api.updateSettings({ micDeviceId: v === NO_MIC ? null : v })
             }}
           >
             <option value={NO_MIC}>No microphone</option>
@@ -209,16 +286,38 @@ function SetupView({ info }: { info: AppInfo | null }): React.JSX.Element {
                 {m.deviceId === 'default' ? `System default${labelSuffix(m.label)}` : m.label || 'Microphone'}
               </option>
             ))}
-            {mics.length === 0 && <option value="">System default</option>}
+            {!mics.some((m) => m.deviceId === 'default') && <option value="">System default</option>}
+          </select>
+        </label>
+
+        <label className="field">
+          <span>Camera</span>
+          <select
+            value={cameraValue}
+            onChange={(e) => {
+              const v = e.target.value
+              void api.setCamera(v === NO_CAMERA ? null : v)
+            }}
+          >
+            <option value={NO_CAMERA}>No camera</option>
+            {cameras.map((c, i) => (
+              <option key={c.deviceId || i} value={c.deviceId}>
+                {c.label || `Camera ${i + 1}`}
+              </option>
+            ))}
+            {!cameraListed && (
+              <option value={cameraValue}>{camera === '' ? 'Default camera' : 'Chosen camera (not connected)'}</option>
+            )}
+            {cameras.length === 0 && camera !== '' && <option value="">Default camera</option>}
           </select>
         </label>
 
         <label className={`toggle ${info && !info.systemAudioSupported ? 'disabled' : ''}`}>
           <input
             type="checkbox"
-            checked={!!info?.systemAudioSupported && systemAudio}
+            checked={systemAudio}
             disabled={!info?.systemAudioSupported}
-            onChange={(e) => setSystemAudio(e.target.checked)}
+            onChange={(e) => void api.updateSettings({ systemAudio: e.target.checked })}
           />
           <span>Computer sound</span>
           {info && !info.systemAudioSupported && <small>Coming to Mac in a later phase</small>}
@@ -231,6 +330,11 @@ function SetupView({ info }: { info: AppInfo | null }): React.JSX.Element {
           Record
         </button>
       </footer>
+      {camera !== null && selectedSource?.kind === 'window' && (
+        <p className="footnote">
+          The camera bubble is only in the video when you record a whole display, not a single window.
+        </p>
+      )}
     </div>
   )
 }
@@ -238,10 +342,6 @@ function SetupView({ info }: { info: AppInfo | null }): React.JSX.Element {
 function labelSuffix(label: string): string {
   const inner = label.replace(/^Default - /, '')
   return inner ? ` (${inner})` : ''
-}
-
-function cleanError(err: unknown): string {
-  return String((err as Error)?.message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
 function SectionHeader({ title, action }: { title: string; action?: React.ReactNode }): React.JSX.Element {
@@ -281,6 +381,29 @@ function SourceCard({
   )
 }
 
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), intervalMs)
+    return () => clearInterval(t)
+  }, [intervalMs])
+  return now
+}
+
+function CountdownView({ state }: { state: Extract<RecordingState, { status: 'countdown' }> }): React.JSX.Element {
+  const now = useNow(100)
+  const left = Math.max(1, Math.ceil((state.endsAt - now) / 1000))
+  return (
+    <div className="center">
+      <div className="countdown-number">{left}</div>
+      <p className="muted">Recording {state.sourceName} starts in a moment…</p>
+      <button className="secondary" onClick={() => void api.stopRecording()}>
+        Cancel
+      </button>
+    </div>
+  )
+}
+
 function RecordingView({
   state,
   platform
@@ -288,39 +411,67 @@ function RecordingView({
   state: Extract<RecordingState, { status: 'recording' }>
   platform: string
 }): React.JSX.Element {
-  const [now, setNow] = useState(Date.now())
+  const now = useNow(250)
   const [stopping, setStopping] = useState(false)
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 250)
-    return () => clearInterval(t)
-  }, [])
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
 
+  useEffect(() => {
+    if (!confirmDiscard) return
+    const t = setTimeout(() => setConfirmDiscard(false), 3000)
+    return () => clearTimeout(t)
+  }, [confirmDiscard])
+
+  const paused = state.pausedAt !== null
+  const elapsed = now - state.startedAt - state.pausedMs - (paused ? now - state.pausedAt! : 0)
   const sound = [state.hasSystemAudio && 'computer sound', state.hasMic && 'microphone'].filter(Boolean).join(' + ')
   return (
     <div className="center">
-      <div className="rec-indicator">
+      <div className={`rec-indicator ${paused ? 'paused' : ''}`}>
         <span className="rec-pulse" />
-        Recording
+        {paused ? 'Paused' : 'Recording'}
       </div>
-      <div className="timer">{formatDuration((now - state.startedAt) / 1000)}</div>
+      <div className="timer">{formatDuration(elapsed / 1000)}</div>
       <p className="muted">
         {state.sourceName} · {sound || 'no sound'} · {formatBytes(state.bytes)}
       </p>
       {state.micWarning && <p className="warning-text">{state.micWarning}</p>}
-      <button
-        className="stop"
-        disabled={stopping}
-        onClick={() => {
-          setStopping(true)
-          void api.stopRecording()
-        }}
-      >
-        <span className="stop-square" />
-        Stop
-      </button>
+      <div className="rec-buttons">
+        <button
+          className="secondary"
+          disabled={stopping}
+          onClick={() => void (paused ? api.resumeRecording() : api.pauseRecording())}
+        >
+          {paused ? 'Resume' : 'Pause'}
+        </button>
+        <button
+          className="stop"
+          disabled={stopping}
+          onClick={() => {
+            setStopping(true)
+            void api.stopRecording()
+          }}
+        >
+          <span className="stop-square" />
+          Stop
+        </button>
+        <button
+          className={`secondary danger ${confirmDiscard ? 'confirm' : ''}`}
+          disabled={stopping}
+          onClick={() => {
+            if (!confirmDiscard) {
+              setConfirmDiscard(true)
+              return
+            }
+            setStopping(true)
+            void api.discardRecording()
+          }}
+        >
+          {confirmDiscard ? 'Click again to discard' : 'Discard'}
+        </button>
+      </div>
       <p className="hint">
         {platform === 'win32'
-          ? 'This window is left out of the recording. You can minimise it.'
+          ? 'The control bar at the bottom of the screen and this window are left out of the recording.'
           : 'Minimise this window if it is on the screen you are recording.'}
       </p>
     </div>
@@ -332,7 +483,7 @@ function BusyView({ title, detail }: { title: string; detail: string }): React.J
     <div className="center">
       <div className="spinner" />
       <h1 className="busy-title">{title}</h1>
-      <p className="muted">{detail}</p>
+      {detail && <p className="muted">{detail}</p>}
     </div>
   )
 }
@@ -394,6 +545,289 @@ function RecoveryBanner({ report, onDismiss }: { report: RecoveryReport | null; 
           Dismiss
         </button>
       )}
+    </div>
+  )
+}
+
+// ---- settings ----
+
+/** Turns a key press into Electron's shortcut text, e.g. "Alt+Shift+R". null while only modifiers are held. */
+function acceleratorFrom(e: React.KeyboardEvent, platform: string): string | null {
+  const code = e.code
+  let key: string | null = null
+  if (/^Key[A-Z]$/.test(code)) key = code.slice(3)
+  else if (/^Digit[0-9]$/.test(code)) key = code.slice(5)
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) key = code
+  else if (/^Numpad[0-9]$/.test(code)) key = `num${code.slice(6)}`
+  else {
+    const named: Record<string, string> = {
+      Space: 'Space',
+      Enter: 'Enter',
+      Tab: 'Tab',
+      Insert: 'Insert',
+      Delete: 'Delete',
+      Home: 'Home',
+      End: 'End',
+      PageUp: 'PageUp',
+      PageDown: 'PageDown',
+      ArrowUp: 'Up',
+      ArrowDown: 'Down',
+      ArrowLeft: 'Left',
+      ArrowRight: 'Right',
+      Minus: '-',
+      Equal: '=',
+      BracketLeft: '[',
+      BracketRight: ']',
+      Semicolon: ';',
+      Quote: "'",
+      Comma: ',',
+      Period: '.',
+      Slash: '/',
+      Backslash: '\\',
+      Backquote: '`',
+      PrintScreen: 'PrintScreen'
+    }
+    key = named[code] ?? null
+  }
+  if (!key) return null
+  const mods: string[] = []
+  if (e.ctrlKey) mods.push('Ctrl')
+  if (e.metaKey) mods.push(platform === 'darwin' ? 'Command' : 'Super')
+  if (e.altKey) mods.push(platform === 'darwin' ? 'Option' : 'Alt')
+  if (e.shiftKey) mods.push('Shift')
+  return [...mods, key].join('+')
+}
+
+function prettyShortcut(acc: string, platform: string): string {
+  if (!acc) return 'Off'
+  if (platform !== 'darwin') return acc.replace(/\+/g, ' + ')
+  return acc
+    .replace(/Command\+?/g, '⌘')
+    .replace(/(Option|Alt)\+?/g, '⌥')
+    .replace(/Shift\+?/g, '⇧')
+    .replace(/Ctrl\+?/g, '⌃')
+}
+
+function ShortcutField({
+  settings,
+  platform,
+  startupError
+}: {
+  settings: Settings
+  platform: string
+  startupError: string | null
+}): React.JSX.Element {
+  const [listening, setListeningState] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // While listening, the current shortcut is switched off, so pressing it here is not taken by the system.
+  const setListening = useCallback((on: boolean) => {
+    setListeningState(on)
+    void api.suspendShortcut(on)
+  }, [])
+  useEffect(() => () => void api.suspendShortcut(false), [])
+
+  const save = async (acc: string): Promise<void> => {
+    setListening(false)
+    const res = await api.setShortcut(acc)
+    setError(res.ok ? null : (res.error ?? 'That shortcut could not be used.'))
+  }
+
+  const shownError = error ?? startupError
+  const modifierNames = platform === 'darwin' ? 'Command, Control or Option' : 'Ctrl, Alt or the Windows key'
+
+  return (
+    <div className="setting-control column">
+      <div className="row">
+        <button
+          className={`shortcut-box ${listening ? 'listening' : ''}`}
+          onClick={() => {
+            setError(null)
+            setListening(true)
+          }}
+          onBlur={() => {
+            if (listening) setListening(false)
+          }}
+          onKeyDown={(e) => {
+            if (!listening) return
+            e.preventDefault()
+            if (e.key === 'Escape') {
+              setListening(false)
+              return
+            }
+            const acc = acceleratorFrom(e, platform)
+            if (!acc) return
+            // Shift alone is not enough: it would take capital letters away from every other app.
+            const hasModifier = e.ctrlKey || e.altKey || e.metaKey
+            if (!hasModifier && !/^F\d+$/.test(acc)) {
+              setError(`Use ${modifierNames} together with a key (Shift can be added; F-keys work alone).`)
+              return
+            }
+            void save(acc)
+          }}
+        >
+          {listening ? 'Press the keys…' : prettyShortcut(settings.shortcut, platform)}
+        </button>
+        {settings.shortcut && (
+          <button className="link" onClick={() => void save('')}>
+            Turn off
+          </button>
+        )}
+      </div>
+      {shownError && <p className="error-text small">{shownError}</p>}
+    </div>
+  )
+}
+
+function SettingsView({
+  settings,
+  info,
+  onClose
+}: {
+  settings: Settings
+  info: AppInfo
+  onClose: () => void
+}): React.JSX.Element {
+  const [folderError, setFolderError] = useState<string | null>(null)
+
+  const chooseFolder = async (reset?: 'default'): Promise<void> => {
+    setFolderError(null)
+    try {
+      await api.chooseSaveFolder(reset)
+    } catch (err) {
+      setFolderError(cleanError(err))
+    }
+  }
+
+  return (
+    <div className="settings">
+      <div className="settings-scroll">
+        <h1 className="settings-title">Settings</h1>
+
+        <div className="setting">
+          <div className="setting-label">
+            <div>Save recordings in</div>
+            <small>{settings.saveFolder ? 'Your chosen folder' : 'The standard folder'}</small>
+          </div>
+          <div className="setting-control column">
+            <div className="path">{info.recordingsDir}</div>
+            <div className="row">
+              <button className="secondary small" onClick={() => void chooseFolder()}>
+                Change…
+              </button>
+              {settings.saveFolder && (
+                <button className="link" onClick={() => void chooseFolder('default')}>
+                  Use the standard folder
+                </button>
+              )}
+            </div>
+            {folderError && <p className="error-text small">{folderError}</p>}
+          </div>
+        </div>
+
+        <div className="setting">
+          <div className="setting-label">
+            <div>Start / stop shortcut</div>
+            <small>Works from any app, even when SlimCap is in the {info.platform === 'darwin' ? 'menu bar' : 'tray'}.</small>
+          </div>
+          <ShortcutField settings={settings} platform={info.platform} startupError={info.shortcutError} />
+        </div>
+
+        <div className="setting">
+          <div className="setting-label">
+            <div>Frame rate</div>
+            <small>60 is smoother for fast motion and makes larger files.</small>
+          </div>
+          <div className="setting-control">
+            <Segmented
+              value={String(settings.frameRate)}
+              options={[
+                ['30', '30 fps'],
+                ['60', '60 fps']
+              ]}
+              onChange={(v) => void api.updateSettings({ frameRate: v === '60' ? 60 : 30 })}
+            />
+          </div>
+        </div>
+
+        <div className="setting">
+          <div className="setting-label">
+            <div>Quality</div>
+            <small>High keeps small text sharper, at about twice the file size.</small>
+          </div>
+          <div className="setting-control">
+            <Segmented
+              value={settings.quality}
+              options={[
+                ['standard', 'Standard'],
+                ['high', 'High']
+              ]}
+              onChange={(v) => void api.updateSettings({ quality: v === 'high' ? 'high' : 'standard' })}
+            />
+          </div>
+        </div>
+
+        <div className="setting">
+          <div className="setting-label">
+            <div>Countdown</div>
+            <small>3-2-1 on the screen before recording starts.</small>
+          </div>
+          <div className="setting-control">
+            <input
+              type="checkbox"
+              className="switch"
+              checked={settings.countdown}
+              onChange={(e) => void api.updateSettings({ countdown: e.target.checked })}
+            />
+          </div>
+        </div>
+
+        <div className="setting">
+          <div className="setting-label">
+            <div>Keep running when the window is closed</div>
+            <small>
+              SlimCap stays in the {info.platform === 'darwin' ? 'menu bar' : 'tray next to the clock'}, ready for the
+              shortcut. Quit from its menu.
+            </small>
+          </div>
+          <div className="setting-control">
+            <input
+              type="checkbox"
+              className="switch"
+              checked={settings.closeToTray}
+              onChange={(e) => void api.updateSettings({ closeToTray: e.target.checked })}
+            />
+          </div>
+        </div>
+
+        <p className="muted small">SlimCap {info.version}</p>
+      </div>
+      <footer className="controls">
+        <div className="spacer" />
+        <button className="primary" onClick={onClose}>
+          Done
+        </button>
+      </footer>
+    </div>
+  )
+}
+
+function Segmented({
+  value,
+  options,
+  onChange
+}: {
+  value: string
+  options: Array<[string, string]>
+  onChange: (v: string) => void
+}): React.JSX.Element {
+  return (
+    <div className="segmented">
+      {options.map(([v, label]) => (
+        <button key={v} className={v === value ? 'on' : ''} onClick={() => onChange(v)}>
+          {label}
+        </button>
+      ))}
     </div>
   )
 }

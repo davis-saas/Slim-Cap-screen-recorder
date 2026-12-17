@@ -61,11 +61,22 @@ function toDataUrl(image: Electron.NativeImage): string {
   return `data:image/jpeg;base64,${image.toJPEG(75).toString('base64')}`
 }
 
+export interface FoundSource {
+  id: string
+  name: string
+  /** Screens only: Electron's display id, to place the countdown and control bar on that display. */
+  displayId?: string
+}
+
 /** Confirms the source still exists (a window may have closed) and returns its id and name. */
-export async function findSource(id: string): Promise<{ id: string; name: string } | null> {
+export async function findSource(id: string): Promise<FoundSource | null> {
   const type = id.startsWith('screen:') ? 'screen' : 'window'
   const sources = await desktopCapturer.getSources({ types: [type], thumbnailSize: { width: 0, height: 0 } })
   const found = sources.find((s) => s.id === id)
   if (!found) return null
-  return { id: found.id, name: lastNames.get(id) ?? found.name }
+  return {
+    id: found.id,
+    name: lastNames.get(id) ?? (type === 'screen' ? 'Display' : found.name),
+    ...(found.display_id ? { displayId: found.display_id } : {})
+  }
 }

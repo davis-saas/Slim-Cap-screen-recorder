@@ -8,6 +8,31 @@ export interface AppInfo {
   platform: string
   /** True where Electron can capture computer audio (Windows only for now). */
   systemAudioSupported: boolean
+  /** Where recordings are saved right now. */
+  recordingsDir: string
+  /** Why the saved shortcut is not working right now (e.g. another app took it), or null. */
+  shortcutError: string | null
+}
+
+export interface Settings {
+  /** Empty means the default (Videos\SlimCap or Movies/SlimCap). */
+  saveFolder: string
+  frameRate: 30 | 60
+  quality: 'standard' | 'high'
+  /** Electron accelerator, e.g. "Alt+Shift+R". Empty turns the shortcut off. */
+  shortcut: string
+  countdown: boolean
+  /** Closing the window keeps SlimCap in the tray / menu bar. */
+  closeToTray: boolean
+  // Last choices, also used when recording is started from the tray or shortcut.
+  lastSourceId: string | null
+  /** null = no microphone, '' = system default. */
+  micDeviceId: string | null
+  systemAudio: boolean
+  /** null = no webcam bubble. */
+  cameraDeviceId: string | null
+  bubbleSize: 'small' | 'medium' | 'large'
+  trayHintShown: boolean
 }
 
 export interface CaptureSource {
@@ -24,9 +49,20 @@ export interface CaptureSource {
 
 export interface RecordingOptions {
   sourceId: string
-  /** Microphone deviceId, or null for no microphone. */
+  /** Microphone deviceId, '' for the system default, or null for no microphone. */
   micDeviceId: string | null
   systemAudio: boolean
+}
+
+/** Picture settings the main process adds before handing the job to the capture page. */
+export interface RecorderConfig {
+  frameRate: 30 | 60
+  quality: 'standard' | 'high'
+}
+
+export interface RecorderJob {
+  options: RecordingOptions
+  config: RecorderConfig
 }
 
 export interface RecordingResult {
@@ -46,11 +82,16 @@ export interface RecordingResult {
 export type RecordingState =
   | { status: 'idle' }
   | { status: 'starting'; sourceName: string }
+  | { status: 'countdown'; sourceName: string; endsAt: number }
   | {
       status: 'recording'
       sourceName: string
       /** Epoch milliseconds when frames started arriving. */
       startedAt: number
+      /** Total time spent paused before the current pause, in ms. */
+      pausedMs: number
+      /** Epoch ms when the current pause began, or null while running. */
+      pausedAt: number | null
       bytes: number
       hasSystemAudio: boolean
       hasMic: boolean
@@ -67,7 +108,7 @@ export interface RecoveryReport {
   failed: string[]
 }
 
-/** What the capture page reports once the recorder is running. */
+/** What the capture page reports once the recorder is ready. */
 export interface RecorderStartedInfo {
   mimeType: string
   width: number
@@ -78,11 +119,25 @@ export interface RecorderStartedInfo {
   micWarning?: string
 }
 
+export interface ShortcutResult {
+  ok: boolean
+  error?: string
+  settings: Settings
+}
+
+export interface BubbleConfig {
+  deviceId: string
+  size: Settings['bubbleSize']
+}
+
 export interface SlimCapApi {
   getAppInfo(): Promise<AppInfo>
   listSources(): Promise<CaptureSource[]>
   startRecording(options: RecordingOptions): Promise<void>
   stopRecording(): Promise<void>
+  pauseRecording(): Promise<void>
+  resumeRecording(): Promise<void>
+  discardRecording(): Promise<void>
   getRecordingState(): Promise<RecordingState>
   onRecordingState(listener: (state: RecordingState) => void): () => void
   resetRecordingState(): Promise<void>
@@ -91,10 +146,32 @@ export interface SlimCapApi {
   showInFolder(filePath: string): Promise<void>
   openRecordingsFolder(): Promise<void>
 
+  getSettings(): Promise<Settings>
+  updateSettings(change: Partial<Settings>): Promise<Settings>
+  onSettings(listener: (settings: Settings) => void): () => void
+  /** Opens a folder picker (or, with 'default', goes back to the standard folder). null if cancelled. */
+  chooseSaveFolder(reset?: 'default'): Promise<Settings | null>
+  setShortcut(accelerator: string): Promise<ShortcutResult>
+  /** Turns the shortcut off while Settings listens for a new one, and back on after. */
+  suspendShortcut(suspend: boolean): Promise<void>
+  /** Turns the webcam bubble on (with a camera) or off (null). */
+  setCamera(deviceId: string | null): Promise<void>
+
+  /** Used only by the webcam bubble window. */
+  bubble: {
+    onConfig(listener: (config: BubbleConfig | null) => void): void
+    setSize(size: Settings['bubbleSize']): Promise<void>
+    close(): Promise<void>
+    /** Moves the bubble window so its top-left corner is at this screen point. */
+    moveTo(x: number, y: number): void
+  }
+
   /** Used only by the hidden capture page. The main process rejects these from any other window. */
   recorder: {
-    onBegin(listener: (options: RecordingOptions) => void): void
+    onBegin(listener: (job: RecorderJob) => void): void
     onStop(listener: () => void): void
+    onPause(listener: () => void): void
+    onResume(listener: () => void): void
     started(info: RecorderStartedInfo): Promise<void>
     chunk(data: ArrayBuffer): Promise<void>
     stopped(): Promise<void>
@@ -107,6 +184,9 @@ export const IPC = {
   listSources: 'sources:list',
   startRecording: 'rec:start',
   stopRecording: 'rec:stop',
+  pauseRecording: 'rec:pause',
+  resumeRecording: 'rec:resume',
+  discardRecording: 'rec:discard',
   getRecordingState: 'rec:get-state',
   recordingState: 'rec:state',
   resetRecordingState: 'rec:reset',
@@ -115,8 +195,23 @@ export const IPC = {
   showInFolder: 'file:show-in-folder',
   openRecordingsFolder: 'file:open-recordings-folder',
 
+  getSettings: 'settings:get',
+  updateSettings: 'settings:update',
+  settings: 'settings:changed',
+  chooseSaveFolder: 'settings:choose-folder',
+  setShortcut: 'settings:set-shortcut',
+  suspendShortcut: 'settings:suspend-shortcut',
+  setCamera: 'camera:set',
+
+  bubbleConfig: 'bubble:config',
+  bubbleSetSize: 'bubble:set-size',
+  bubbleClose: 'bubble:close',
+  bubbleMove: 'bubble:move',
+
   recorderBegin: 'recorder:begin',
   recorderStop: 'recorder:stop',
+  recorderPause: 'recorder:pause',
+  recorderResume: 'recorder:resume',
   recorderStarted: 'recorder:started',
   recorderChunk: 'recorder:chunk',
   recorderStopped: 'recorder:stopped',

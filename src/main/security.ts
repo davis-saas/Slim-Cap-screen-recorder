@@ -23,7 +23,7 @@ export function isAppUrl(url: string | undefined | null): boolean {
   return origin === APP_ORIGIN || (devOrigin !== null && origin === devOrigin)
 }
 
-export function pageUrl(page: 'index' | 'recorder'): string {
+export function pageUrl(page: 'index' | 'recorder' | 'panel'): string {
   const base = devUrl ? devUrl.replace(/\/?$/, '/') : `${APP_ORIGIN}/`
   return new URL(`${page}.html`, base).toString()
 }

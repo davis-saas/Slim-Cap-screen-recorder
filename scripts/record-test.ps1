@@ -18,7 +18,7 @@ node $cdp $Port index "await window.slimcap.stopRecording(), 'stopped'" 2>$null 
 for ($i = 0; $i -lt 60; $i++) {
   Start-Sleep 1
   $s = node $cdp $Port index "JSON.stringify(await window.slimcap.getRecordingState())" 2>$null
-  if ($s -notmatch '"status":"(finishing|recording|starting)"') { break }
+  if ($s -notmatch '"status":"(finishing|recording|starting|countdown)"') { break }
 }
 $s
 node $cdp $Port index "await window.slimcap.resetRecordingState(), 'reset'" 2>$null | Out-Null

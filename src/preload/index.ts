@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { IPC, type RecordingOptions, type RecordingState, type RecoveryReport, type SlimCapApi } from '../shared/api'
+import {
+  IPC,
+  type BubbleConfig,
+  type RecorderJob,
+  type RecordingState,
+  type RecoveryReport,
+  type Settings,
+  type SlimCapApi
+} from '../shared/api'
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: IpcRendererEvent, value: T): void => listener(value)
@@ -12,6 +20,9 @@ const api: SlimCapApi = {
   listSources: () => ipcRenderer.invoke(IPC.listSources),
   startRecording: (options) => ipcRenderer.invoke(IPC.startRecording, options),
   stopRecording: () => ipcRenderer.invoke(IPC.stopRecording),
+  pauseRecording: () => ipcRenderer.invoke(IPC.pauseRecording),
+  resumeRecording: () => ipcRenderer.invoke(IPC.resumeRecording),
+  discardRecording: () => ipcRenderer.invoke(IPC.discardRecording),
   getRecordingState: () => ipcRenderer.invoke(IPC.getRecordingState),
   onRecordingState: (listener) => subscribe<RecordingState>(IPC.recordingState, listener),
   resetRecordingState: () => ipcRenderer.invoke(IPC.resetRecordingState),
@@ -20,12 +31,35 @@ const api: SlimCapApi = {
   showInFolder: (filePath) => ipcRenderer.invoke(IPC.showInFolder, filePath),
   openRecordingsFolder: () => ipcRenderer.invoke(IPC.openRecordingsFolder),
 
+  getSettings: () => ipcRenderer.invoke(IPC.getSettings),
+  updateSettings: (change) => ipcRenderer.invoke(IPC.updateSettings, change),
+  onSettings: (listener) => subscribe<Settings>(IPC.settings, listener),
+  chooseSaveFolder: (reset) => ipcRenderer.invoke(IPC.chooseSaveFolder, reset),
+  setShortcut: (accelerator) => ipcRenderer.invoke(IPC.setShortcut, accelerator),
+  suspendShortcut: (suspend) => ipcRenderer.invoke(IPC.suspendShortcut, suspend),
+  setCamera: (deviceId) => ipcRenderer.invoke(IPC.setCamera, deviceId),
+
+  bubble: {
+    onConfig: (listener) => {
+      subscribe<BubbleConfig | null>(IPC.bubbleConfig, listener)
+    },
+    setSize: (size) => ipcRenderer.invoke(IPC.bubbleSetSize, size),
+    close: () => ipcRenderer.invoke(IPC.bubbleClose),
+    moveTo: (x, y) => ipcRenderer.send(IPC.bubbleMove, x, y)
+  },
+
   recorder: {
     onBegin: (listener) => {
-      subscribe<RecordingOptions>(IPC.recorderBegin, listener)
+      subscribe<RecorderJob>(IPC.recorderBegin, listener)
     },
     onStop: (listener) => {
       subscribe<void>(IPC.recorderStop, () => listener())
+    },
+    onPause: (listener) => {
+      subscribe<void>(IPC.recorderPause, () => listener())
+    },
+    onResume: (listener) => {
+      subscribe<void>(IPC.recorderResume, () => listener())
     },
     started: (info) => ipcRenderer.invoke(IPC.recorderStarted, info),
     chunk: (data) => ipcRenderer.invoke(IPC.recorderChunk, data),

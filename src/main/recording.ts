@@ -1,7 +1,8 @@
 import { open, readdir, readFile, rename, rm, stat, writeFile, access, type FileHandle } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { BrowserWindow, session, type IpcMainInvokeEvent } from 'electron'
 import type {
+  RecorderJob,
   RecorderStartedInfo,
   RecordingOptions,
   RecordingResult,
@@ -9,18 +10,24 @@ import type {
   RecoveryReport
 } from '../shared/api'
 import { finishToMp4, probe } from './ffmpeg'
-import { ensureRecordingDirs, inProgressDir, preloadPath, recordingsDir } from './paths'
+import { barContents, closeCountdown, displayFor, hideBar, runCountdown, showBar } from './panels'
+import { ensureRecordingDirs, inProgressDir, preloadPath } from './paths'
 import { mediaUrl } from './protocol'
 import { assertSender, pageUrl } from './security'
-import { findSource } from './sources'
+import { getSettings } from './settings'
+import { findSource, type FoundSource } from './sources'
 
 // How a recording flows:
-//  1. start(): a hidden capture window opens and is told what to record.
+//  1. start(): a hidden capture window opens and is told what to record; the 3-2-1 countdown runs meanwhile.
 //  2. The capture window asks for the screen; the display-media handler below hands over the chosen source.
-//  3. started(): the raw file is opened. chunk(): each second of video is appended to it.
+//  3. started(): once the countdown is over, the raw file is opened and the control bar appears.
+//     chunk(): each second of video is appended to the file.
 //  4. stop() -> the capture window flushes its last chunk -> stopped() -> FFmpeg turns the raw file into an MP4.
+//     discard() works the same way but deletes the raw file instead.
 // The raw file lives in <recordings>/.in-progress next to a small .json note, so that after a crash
 // recoverInterrupted() can still finish it on the next launch.
+
+const COUNTDOWN_SECONDS = 3
 
 interface Sidecar {
   version: 1
@@ -35,7 +42,7 @@ interface Sidecar {
 interface ActiveSession {
   id: string
   options: RecordingOptions
-  source: { id: string; name: string }
+  source: FoundSource
   window: BrowserWindow
   sidecarPath: string
   rawPath: string | null
@@ -46,6 +53,10 @@ interface ActiveSession {
   startTimer: NodeJS.Timeout | null
   stopTimer: NodeJS.Timeout | null
   finishing: boolean
+  discard: boolean
+  countdown: { done: Promise<void>; cancel: () => void } | null
+  /** The main window was minimised by SlimCap when the recording began. */
+  minimizedMain: boolean
 }
 
 let state: RecordingState = { status: 'idle' }
@@ -53,6 +64,7 @@ let active: ActiveSession | null = null
 let getMainWindow: () => BrowserWindow | null = () => null
 let lastBroadcast = 0
 const settledWaiters: Array<() => void> = []
+const stateListeners: Array<(s: RecordingState) => void> = []
 
 let recovery: RecoveryReport = { running: false, recovered: [], failed: [] }
 
@@ -86,8 +98,17 @@ export function getState(): RecordingState {
   return state
 }
 
+export function onStateChange(listener: (s: RecordingState) => void): void {
+  stateListeners.push(listener)
+}
+
 export function isBusy(): boolean {
-  return state.status === 'starting' || state.status === 'recording' || state.status === 'finishing'
+  return (
+    state.status === 'starting' ||
+    state.status === 'countdown' ||
+    state.status === 'recording' ||
+    state.status === 'finishing'
+  )
 }
 
 /** Resolves once no recording is starting, running or being saved. */
@@ -101,6 +122,8 @@ function setState(next: RecordingState): void {
   lastBroadcast = Date.now()
   const win = getMainWindow()
   if (win && !win.isDestroyed()) win.webContents.send('rec:state', next)
+  barContents()?.send('rec:state', next)
+  for (const l of stateListeners) l(next)
   if (!isBusy()) settledWaiters.splice(0).forEach((r) => r())
 }
 
@@ -119,6 +142,17 @@ function hideMainWindowFromCapture(hidden: boolean): void {
   if (win && !win.isDestroyed()) win.setContentProtection(hidden)
 }
 
+/** Brings the main window back after a recording (to show the result, or the picker after a discard). */
+function revealMainWindow(s: ActiveSession, focus: boolean): void {
+  const win = getMainWindow()
+  if (!win || win.isDestroyed()) return
+  if (s.minimizedMain && win.isMinimized()) win.restore()
+  if (focus) {
+    win.show()
+    win.focus()
+  }
+}
+
 /** Set while start() is still looking up the source, so Stop or a quit in that moment cancels it. */
 let pendingStart: { cancelled: boolean } | null = null
 
@@ -130,7 +164,7 @@ export async function start(options: RecordingOptions): Promise<void> {
   hideMainWindowFromCapture(true)
   setState({ status: 'starting', sourceName: '' })
 
-  let source: { id: string; name: string } | null
+  let source: FoundSource | null
   try {
     source = await findSource(options.sourceId)
     if (!source) throw new Error('That screen or window is no longer available. Refresh the list and pick again.')
@@ -148,6 +182,7 @@ export async function start(options: RecordingOptions): Promise<void> {
     return
   }
 
+  const settings = getSettings()
   const id = makeId()
   setState({ status: 'starting', sourceName: source.name })
 
@@ -180,7 +215,10 @@ export async function start(options: RecordingOptions): Promise<void> {
     writeError: null,
     startTimer: null,
     stopTimer: null,
-    finishing: false
+    finishing: false,
+    discard: false,
+    countdown: null,
+    minimizedMain: false
   }
   active = s
 
@@ -188,9 +226,26 @@ export async function start(options: RecordingOptions): Promise<void> {
     if (active === s) void finish(s, 'The recorder stopped unexpectedly.')
   })
 
-  s.startTimer = setTimeout(() => {
-    if (active === s && !s.file) void abort(s, 'Recording did not start within 20 seconds.')
-  }, 20000)
+  s.startTimer = setTimeout(
+    () => {
+      if (active === s && !s.file) void abort(s, 'Recording did not start within 20 seconds.')
+    },
+    20000 + COUNTDOWN_SECONDS * 1000
+  )
+
+  // Move the main window out of the way (it is left out of the video anyway on Windows).
+  const main = getMainWindow()
+  if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized()) {
+    main.minimize()
+    s.minimizedMain = true
+  }
+
+  // The countdown runs while the capture page gets the screen ready, so recording starts right on "go".
+  const display = displayFor(source.displayId)
+  if (settings.countdown) {
+    s.countdown = runCountdown(display, COUNTDOWN_SECONDS)
+    setState({ status: 'countdown', sourceName: source.name, endsAt: Date.now() + COUNTDOWN_SECONDS * 1000 })
+  }
 
   try {
     await window.loadURL(pageUrl('recorder'))
@@ -199,7 +254,11 @@ export async function start(options: RecordingOptions): Promise<void> {
     throw err
   }
   if (active !== s) return
-  window.webContents.send('recorder:begin', options)
+  const job: RecorderJob = {
+    options,
+    config: { frameRate: settings.frameRate, quality: settings.quality }
+  }
+  window.webContents.send('recorder:begin', job)
 }
 
 export async function stop(): Promise<void> {
@@ -209,7 +268,7 @@ export async function stop(): Promise<void> {
     return
   }
   if (!s.file) {
-    // Stopped before the first frame: nothing to keep.
+    // Stopped during the countdown or before the first frame: nothing to keep.
     await abort(s, null)
     return
   }
@@ -222,8 +281,38 @@ export async function stop(): Promise<void> {
   }, 15000)
 }
 
+/** Ends the recording without keeping anything. */
+export async function discard(): Promise<void> {
+  const s = active
+  if (!s) {
+    if (pendingStart) pendingStart.cancelled = true
+    return
+  }
+  s.discard = true
+  await stop()
+}
+
+export function pause(): void {
+  const s = active
+  if (!s || !s.file || s.finishing || state.status !== 'recording' || state.pausedAt !== null) return
+  if (!s.window.isDestroyed()) s.window.webContents.send('recorder:pause')
+  setState({ ...state, pausedAt: Date.now() })
+}
+
+export function resume(): void {
+  const s = active
+  if (!s || !s.file || s.finishing || state.status !== 'recording' || state.pausedAt === null) return
+  if (!s.window.isDestroyed()) s.window.webContents.send('recorder:resume')
+  setState({ ...state, pausedMs: state.pausedMs + (Date.now() - state.pausedAt), pausedAt: null })
+}
+
 export function resetState(): void {
   if (!isBusy()) setState({ status: 'idle' })
+}
+
+/** Puts a problem on screen that happened before a recording could start (e.g. from the tray or shortcut). */
+export function showError(message: string): void {
+  if (!isBusy()) setState({ status: 'error', message })
 }
 
 // ---- Messages from the hidden capture page ----
@@ -237,6 +326,9 @@ function sessionFor(event: IpcMainInvokeEvent): ActiveSession {
 export async function onRecorderStarted(event: IpcMainInvokeEvent, info: RecorderStartedInfo): Promise<void> {
   const s = sessionFor(event)
   if (s.file || s.rawPath || s.finishing) return
+  // The capture page is ready; recording begins when the countdown reaches zero.
+  if (s.countdown) await s.countdown.done
+  if (active !== s || s.finishing) return
   if (s.startTimer) clearTimeout(s.startTimer)
   const ext = /matroska/i.test(info.mimeType) ? '.mkv' : '.webm'
   const rawPath = join(inProgressDir(), `${s.id}${ext}`)
@@ -265,10 +357,13 @@ export async function onRecorderStarted(event: IpcMainInvokeEvent, info: Recorde
     return
   }
   s.file = handle
+  showBar(displayFor(s.source.displayId))
   setState({
     status: 'recording',
     sourceName: s.source.name,
     startedAt: s.sidecar.startedAt,
+    pausedMs: 0,
+    pausedAt: null,
     bytes: 0,
     hasSystemAudio: info.hasSystemAudio,
     hasMic: info.hasMic,
@@ -316,6 +411,9 @@ function toBytes(data: unknown): Uint8Array {
 async function cleanupSession(s: ActiveSession): Promise<void> {
   if (s.startTimer) clearTimeout(s.startTimer)
   if (s.stopTimer) clearTimeout(s.stopTimer)
+  s.countdown?.cancel()
+  closeCountdown()
+  hideBar()
   if (s.file) {
     await s.file.close().catch(() => undefined)
     s.file = null
@@ -332,19 +430,42 @@ async function abort(s: ActiveSession, message: string | null): Promise<void> {
   if (s.rawPath) await rm(s.rawPath, { force: true })
   await rm(s.sidecarPath, { force: true })
   setState(message ? { status: 'error', message } : { status: 'idle' })
+  revealMainWindow(s, !!message)
 }
 
-/** Closes the raw file and turns it into the finished MP4. */
+/** Closes the raw file and turns it into the finished MP4 (or deletes it, for Discard). */
 async function finish(s: ActiveSession, problem: string | null): Promise<void> {
   if (s.finishing || active !== s) return
   s.finishing = true
+  // Recovery must leave this one alone while it is being saved, even though it is no longer "active".
+  beingSaved.add(s.id)
+  try {
+    await finishSession(s, problem)
+  } finally {
+    beingSaved.delete(s.id)
+  }
+}
+
+/** Ids of recordings being saved right now. */
+const beingSaved = new Set<string>()
+
+async function finishSession(s: ActiveSession, problem: string | null): Promise<void> {
   setState({ status: 'finishing', sourceName: s.source.name })
   await cleanupSession(s)
+
+  if (s.discard) {
+    if (s.rawPath) await rm(s.rawPath, { force: true })
+    await rm(s.sidecarPath, { force: true })
+    setState({ status: 'idle' })
+    revealMainWindow(s, false)
+    return
+  }
 
   if (!s.rawPath || !s.sidecar || s.bytes === 0) {
     if (s.rawPath) await rm(s.rawPath, { force: true })
     await rm(s.sidecarPath, { force: true })
     setState({ status: 'error', message: problem ?? 'Nothing was recorded.' })
+    revealMainWindow(s, true)
     return
   }
 
@@ -363,6 +484,8 @@ async function finish(s: ActiveSession, problem: string | null): Promise<void> {
       message: `${(err as Error).message}\nThe raw recording was kept and SlimCap will try again next time it opens.`
     })
   }
+  // Show the result.
+  revealMainWindow(s, true)
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -372,25 +495,30 @@ async function exists(p: string): Promise<boolean> {
   )
 }
 
-async function freeName(base: string): Promise<string> {
-  const dir = recordingsDir()
+async function freeName(dir: string, base: string): Promise<string> {
   let name = `${base}.mp4`
   for (let n = 2; await exists(join(dir, name)); n++) name = `${base} (${n}).mp4`
   return name
 }
 
-/** Raw file -> finished MP4 in the recordings folder. Removes the raw file and note only after success. */
+/**
+ * Raw file -> finished MP4 next to its working folder (<folder>/.in-progress/raw -> <folder>/name.mp4).
+ * All paths come from where the raw file is, so a change of save folder meanwhile cannot split the work.
+ * Removes the raw file and note only after success.
+ */
 async function finalize(rawPath: string, meta: Sidecar, recovered: boolean): Promise<RecordingResult> {
-  const fileName = await freeName(`SlimCap ${meta.id}${recovered ? ' (recovered)' : ''}`)
-  const filePath = join(recordingsDir(), fileName)
+  const workDir = dirname(rawPath)
+  const destDir = dirname(workDir)
+  const fileName = await freeName(destDir, `SlimCap ${meta.id}${recovered ? ' (recovered)' : ''}`)
+  const filePath = join(destDir, fileName)
   // Written under a temporary name so a half-finished MP4 never appears in the folder.
-  const temp = join(inProgressDir(), `${meta.id}.finishing.mp4`)
+  const temp = join(workDir, `${meta.id}.finishing.mp4`)
   await finishToMp4(rawPath, temp, meta.reencodeVideo)
   await rename(temp, filePath)
   const info = await probe(filePath)
   const { size } = await stat(filePath)
   await rm(rawPath, { force: true })
-  await rm(join(inProgressDir(), `${meta.id}.json`), { force: true })
+  await rm(join(workDir, `${meta.id}.json`), { force: true })
   return {
     fileName,
     filePath,
@@ -416,23 +544,25 @@ function publishRecovery(next: RecoveryReport): void {
 }
 
 let recoveryPromise: Promise<void> = Promise.resolve()
-let recovering = false
+/** Recovery runs queued or running (a change of save folder queues another one). */
+let recoveryRuns = 0
 
 export function isRecovering(): boolean {
-  return recovering
+  return recoveryRuns > 0
 }
 
 export function whenRecoveryDone(): Promise<void> {
   return recoveryPromise
 }
 
-/** Finishes any recording a crash or power cut left behind. Runs once at launch. Never throws. */
+/** Finishes any recording a crash or power cut left behind. Runs at launch and when the save folder changes. Never throws. */
 export function recoverInterrupted(): Promise<void> {
-  recovering = true
-  recoveryPromise = runRecovery()
+  recoveryRuns++
+  recoveryPromise = recoveryPromise
+    .then(() => runRecovery())
     .catch((err) => console.error('Recovery check failed:', err))
     .finally(() => {
-      recovering = false
+      recoveryRuns--
     })
   return recoveryPromise
 }
@@ -456,7 +586,7 @@ async function runRecovery(): Promise<void> {
           failed.push(`${note} (unreadable note, kept in ${dir})`)
           continue
         }
-        if (active && active.id === meta.id) continue
+        if ((active && active.id === meta.id) || beingSaved.has(meta.id)) continue
         // Clear out a half-written MP4 from an interrupted save.
         await rm(join(dir, `${meta.id}.finishing.mp4`), { force: true })
         const rawPath = join(dir, basename(String(meta.rawFile)))

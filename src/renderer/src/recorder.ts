@@ -2,7 +2,7 @@
 // encodes it with the browser's built-in recorder, and hands each second of video to the main process,
 // which appends it to the raw file on disk.
 
-import type { RecordingOptions } from '../../shared/api'
+import type { RecorderJob } from '../../shared/api'
 
 const api = window.slimcap.recorder
 
@@ -14,7 +14,6 @@ const CONTAINERS = [
   { mime: 'video/webm;codecs=vp8', audio: 'opus' }
 ]
 
-const FRAME_RATE = 30
 const CHUNK_MS = 1000
 
 let recorder: MediaRecorder | null = null
@@ -46,10 +45,13 @@ function pickMimeType(withAudio: boolean): string {
   throw new Error('This computer cannot encode video in any supported format.')
 }
 
-/** Roughly 0.1 bits per pixel per frame: about 10 Mbit/s for 2560x1440 at 30 fps. */
-function videoBitrate(width: number, height: number, fps: number): number {
-  const bps = width * height * fps * 0.1
-  return Math.round(Math.min(Math.max(bps, 4_000_000), 30_000_000))
+/**
+ * Standard: roughly 0.1 bits per pixel per frame (about 11 Mbit/s for 2560x1440 at 30 fps).
+ * High: twice that, for sharper text and fast motion, at about double the file size.
+ */
+function videoBitrate(width: number, height: number, fps: number, quality: 'standard' | 'high'): number {
+  const bps = width * height * fps * (quality === 'high' ? 0.2 : 0.1)
+  return Math.round(Math.min(Math.max(bps, 4_000_000), quality === 'high' ? 50_000_000 : 30_000_000))
 }
 
 function releaseAll(): void {
@@ -59,7 +61,8 @@ function releaseAll(): void {
   audioContext = null
 }
 
-async function begin(options: RecordingOptions): Promise<void> {
+async function begin({ options, config }: RecorderJob): Promise<void> {
+  const FRAME_RATE = config.frameRate === 60 ? 60 : 30
   // 1. The screen or window (the main process supplies the source the user picked).
   const display = await navigator.mediaDevices.getDisplayMedia({
     video: { frameRate: { ideal: FRAME_RATE, max: FRAME_RATE } },
@@ -106,7 +109,7 @@ async function begin(options: RecordingOptions): Promise<void> {
 
   recorder = new MediaRecorder(combined, {
     mimeType,
-    videoBitsPerSecond: videoBitrate(width, height, frameRate),
+    videoBitsPerSecond: videoBitrate(width, height, frameRate, config.quality),
     audioBitsPerSecond: 160_000
   })
 
@@ -133,7 +136,17 @@ async function begin(options: RecordingOptions): Promise<void> {
   }
 
   // If the window being recorded closes, or the display is unplugged, finish normally.
-  videoTrack.addEventListener('ended', () => stop())
+  // Before recording has begun (during the countdown) there is nothing to keep: cancel with the reason.
+  videoTrack.addEventListener('ended', () => {
+    if (!recorder || recorder.state === 'inactive') {
+      if (stopping) return
+      stopping = true
+      releaseAll()
+      void api.failed('The window or display being recorded was closed before recording began.')
+      return
+    }
+    stop()
+  })
 
   // Tell the main process before the first chunk, so it can open the file.
   await api.started({
@@ -158,10 +171,25 @@ function stop(): void {
   if (recorder && recorder.state !== 'inactive') recorder.stop()
 }
 
-api.onBegin((options) => {
-  begin(options).catch((err: Error) => {
+// While paused, nothing is recorded and the finished video simply continues where it left off.
+function pause(): void {
+  if (recorder && recorder.state === 'recording') {
+    // Hand over what was recorded so far, so a crash during a long pause loses nothing.
+    recorder.requestData()
+    recorder.pause()
+  }
+}
+
+function resume(): void {
+  if (recorder && recorder.state === 'paused') recorder.resume()
+}
+
+api.onBegin((job) => {
+  begin(job).catch((err: Error) => {
     releaseAll()
     void api.failed(err.message || String(err))
   })
 })
 api.onStop(stop)
+api.onPause(pause)
+api.onResume(resume)

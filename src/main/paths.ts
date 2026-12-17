@@ -2,10 +2,15 @@ import { execFile } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app } from 'electron'
+import { getSettings } from './settings'
 
-/** Where finished recordings go: Videos\SlimCap on Windows, Movies/SlimCap on Mac. */
-export function recordingsDir(): string {
+export function defaultRecordingsDir(): string {
   return join(app.getPath('videos'), 'SlimCap')
+}
+
+/** Where finished recordings go: the folder chosen in Settings, else Videos\SlimCap (Windows) or Movies/SlimCap (Mac). */
+export function recordingsDir(): string {
+  return getSettings().saveFolder || defaultRecordingsDir()
 }
 
 /** Recordings being written right now (and any left behind by a crash). Same drive as the finished files. */
@@ -22,13 +27,14 @@ export function preloadPath(): string {
   return join(__dirname, '../preload/index.js')
 }
 
-let ensured = false
+const hidden = new Set<string>()
 
 export async function ensureRecordingDirs(): Promise<void> {
-  await mkdir(inProgressDir(), { recursive: true })
-  if (!ensured && process.platform === 'win32') {
+  const dir = inProgressDir()
+  await mkdir(dir, { recursive: true })
+  if (!hidden.has(dir) && process.platform === 'win32') {
     // Hide the working folder in Explorer, like a dot-folder on Mac. Failure is harmless.
-    execFile('attrib', ['+h', inProgressDir()], { windowsHide: true }, () => undefined)
+    execFile('attrib', ['+h', dir], { windowsHide: true }, () => undefined)
   }
-  ensured = true
+  hidden.add(dir)
 }

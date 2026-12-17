@@ -16,7 +16,8 @@ export default defineConfig({
       rolldownOptions: {
         input: {
           index: resolve(__dirname, 'src/renderer/index.html'),
-          recorder: resolve(__dirname, 'src/renderer/recorder.html')
+          recorder: resolve(__dirname, 'src/renderer/recorder.html'),
+          panel: resolve(__dirname, 'src/renderer/panel.html')
         }
       }
     }
