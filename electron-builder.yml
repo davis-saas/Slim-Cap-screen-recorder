@@ -1,0 +1,58 @@
+appId: com.slimcap.app
+productName: SlimCap
+copyright: SlimCap
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - out/**/*
+  - package.json
+
+asar: true
+
+# Close Electron's known ways for other programs to run their own code inside SlimCap.
+# FFmpeg must be started with child_process.spawn/execFile, never fork (fork needs runAsNode).
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableCookieEncryption: true
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.png
+  artifactName: SlimCap-Setup-${version}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SlimCap
+  uninstallDisplayName: SlimCap
+
+mac:
+  target:
+    - target: dmg
+      arch: [arm64]
+  icon: build/icon.png
+  category: public.app-category.video
+  artifactName: SlimCap-${version}-mac-apple-silicon.${ext}
+  # No Apple certificate: "-" gives an ad-hoc signature, which Apple-silicon Macs require to open the app.
+  # Hardened runtime stays off, because ad-hoc signing with it on blocks Electron's own frameworks.
+  identity: '-'
+  hardenedRuntime: false
+  extendInfo:
+    NSAudioCaptureUsageDescription: SlimCap records your computer's sound together with your screen.
+    NSMicrophoneUsageDescription: SlimCap uses the microphone to record your voice with your screen.
+    NSCameraUsageDescription: SlimCap uses the camera to show your webcam bubble in recordings.
+
+dmg:
+  title: SlimCap
