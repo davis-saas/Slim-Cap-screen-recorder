@@ -155,29 +155,34 @@ button {
   cursor: grabbing;
 }
 
+/* The shape's corner rounding, set once in --shape. It draws the white outline and clips the box;
+   the camera picture itself is cut to the same shape inside its canvas (see panel.ts). */
+.bubble {
+  --shape: 50%;
+}
+
+.bubble.shape-square {
+  --shape: 14%;
+}
+
+.bubble.shape-wide {
+  --shape: 7% / 12.5%;
+}
+
 .bubble-video {
   position: absolute;
   inset: 4px;
-  border-radius: 50%;
+  border-radius: var(--shape);
+  clip-path: inset(0 round var(--shape));
   overflow: hidden;
   background: #18181b;
   border: 3px solid rgba(255, 255, 255, 0.85);
-  transition: border-radius 0.15s;
   display: grid;
   place-items: center;
   color: #8b8b92;
   font-size: 12px;
   text-align: center;
   padding: 0;
-}
-
-/* The three shapes. Corners scale with the window so a big square still looks like the small one. */
-.bubble.shape-square .bubble-video {
-  border-radius: 14%;
-}
-
-.bubble.shape-wide .bubble-video {
-  border-radius: 7% / 12.5%;
 }
 
 .bubble-message {
@@ -212,12 +217,11 @@ button {
   bottom: 14%;
 }
 
-.bubble-video video {
+/* The camera picture. Cutting to the shape, cropping and mirroring happen inside the canvas (panel.ts). */
+.bubble-canvas {
+  display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  /* Mirrored, like looking in a mirror. */
-  transform: scaleX(-1);
 }
 
 .bubble-controls {

@@ -161,6 +161,86 @@ function bubble(): void {
   video.playsInline = true
   const face = el('div', { className: 'bubble-video' }, [el('span', { className: 'bubble-message', text: 'Starting camera…' })])
 
+  // The camera is drawn into a canvas that is cut to the shape, and the <video> itself is never put on the
+  // page. On Windows, Chromium may hand a live camera <video> to a separate graphics-card layer that sits
+  // under the window and ignores the rounded clip; in this see-through window the whole square picture then
+  // shows. A plain 2D canvas is always drawn as part of the page, and its corners really are transparent.
+  const canvas = el('canvas', { className: 'bubble-canvas' }) as HTMLCanvasElement
+  const ctx = canvas.getContext('2d', { alpha: true })!
+  const BORDER_PX = 3 // matches the .bubble-video border
+  let shape: BubbleShape = 'circle'
+  let drawToken = 0
+  let framesDrawn = 0
+  ;(window as unknown as { bubbleFrames: () => number }).bubbleFrames = () => framesDrawn
+
+  const drawFrame = (): void => {
+    const dpr = window.devicePixelRatio || 1
+    const w = Math.max(1, Math.round(face.clientWidth * dpr))
+    const h = Math.max(1, Math.round(face.clientHeight * dpr))
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w
+      canvas.height = h
+    }
+    ctx.clearRect(0, 0, w, h)
+    const vw = video.videoWidth
+    const vh = video.videoHeight
+    if (!vw || !vh) return
+    ctx.save()
+    ctx.beginPath()
+    if (shape === 'circle') {
+      ctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2)
+    } else {
+      // Same corners as the CSS outline: its radius is a share of the outer box, minus the border.
+      const b = BORDER_PX * dpr
+      const ow = w + 2 * b
+      const oh = h + 2 * b
+      const rx = Math.max(0, (shape === 'square' ? 0.14 * ow : 0.07 * ow) - b)
+      const ry = Math.max(0, (shape === 'square' ? 0.14 * oh : 0.125 * oh) - b)
+      ctx.roundRect(0, 0, w, h, [{ x: rx, y: ry }])
+    }
+    ctx.clip()
+    // Mirrored, like looking in a mirror; cropped to fill the shape (like object-fit: cover).
+    ctx.translate(w, 0)
+    ctx.scale(-1, 1)
+    const s = Math.max(w / vw, h / vh)
+    const sw = w / s
+    const sh = h / s
+    ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, w, h)
+    ctx.restore()
+    framesDrawn++
+  }
+
+  const startDrawing = (): void => {
+    const token = ++drawToken
+    // Draw only when something changed: a new camera picture, or the window's size or shape.
+    // If the browser never reports new camera pictures, fall back to drawing on every screen refresh.
+    let newFrame = true
+    let cameraReports = false
+    let lastKey = ''
+    const startedAt = performance.now()
+    const watchFrames = (): void => {
+      if (token !== drawToken) return
+      video.requestVideoFrameCallback(() => {
+        cameraReports = true
+        newFrame = true
+        watchFrames()
+      })
+    }
+    watchFrames()
+    const loop = (): void => {
+      if (token !== drawToken) return
+      const key = `${face.clientWidth}x${face.clientHeight}x${window.devicePixelRatio}:${shape}`
+      const fallback = !cameraReports && performance.now() - startedAt > 1000
+      if (newFrame || key !== lastKey || fallback) {
+        newFrame = false
+        lastKey = key
+        drawFrame()
+      }
+      requestAnimationFrame(loop)
+    }
+    requestAnimationFrame(loop)
+  }
+
   const SHAPE_NAMES: Record<BubbleShape, string> = {
     circle: 'Circle',
     square: 'Rounded square',
@@ -232,6 +312,7 @@ function bubble(): void {
   }
 
   const stopCamera = (): void => {
+    drawToken++
     for (const t of stream?.getTracks() ?? []) t.stop()
     stream = null
   }
@@ -263,7 +344,11 @@ function bubble(): void {
       opening = false
       stream = s
       video.srcObject = s
-      face.replaceChildren(video)
+      void video.play().catch(() => {
+        /* muted autoplay normally covers this */
+      })
+      face.replaceChildren(canvas)
+      startDrawing()
       s.getVideoTracks()[0]?.addEventListener('ended', () => {
         if (stream !== s) return
         // Forget the dead stream so the camera opens again when it is plugged back in.
@@ -294,6 +379,7 @@ function bubble(): void {
     }
     wrap.classList.remove('shape-circle', 'shape-square', 'shape-wide')
     wrap.classList.add(`shape-${config.shape}`)
+    shape = config.shape
     for (const b of shapeButtons) b.classList.toggle('active', b.dataset.shape === config.shape)
     // Reopen for another camera, or when there is no working picture and none is on its way.
     if (config.deviceId !== currentDevice || (!stream && !opening)) {
