@@ -122,7 +122,7 @@ Each phase ends with something you can try yourself. Sizes are relative effort, 
 - **Done when, on this PC:**
   - Display 1 and Display 2 each record correctly (Display 2 comes out vertical).
   - A recording with your voice plus a YouTube video playing has both sounds, in sync with the picture.
-  - A 30-minute recording finishes and plays in the Windows player and in a browser.
+  - A recording of several minutes finishes and plays in the Windows player and in a browser, with steady memory use. (A 30-minute test was dropped at your request; a 6¾-minute run passed.)
   - Force-closing the app mid-recording leaves a file that is recovered on next launch.
 
 ### Phase 2 — Mac check of core recording (medium, needs your Mac)
@@ -130,6 +130,8 @@ Each phase ends with something you can try yourself. Sizes are relative effort, 
 - Install the developer tools on the Mac (Node.js 22.12 or newer, Apple-silicon version, and Apple's free command-line tools; one-time).
 - Run `npm ci` on the Mac. It needs internet once: it downloads the Mac version of Electron, and the first Mac installer build downloads two more packaging tools. Nothing of SlimCap is uploaded.
 - Computer audio: Electron's built-in method works only on Windows. On the Mac, expect to build a different way (Apple's own screen-capture audio on recent macOS); this is planned work, not a rare fallback.
+- Keeping SlimCap's own window out of the video: the Windows method does not work with recent macOS screen capture. On the Mac, hide the main window while recording a display and offer Stop from the menu bar icon and a keyboard shortcut (brought forward from Phase 3 for the Mac).
+- Screen Recording permission: detect when macOS has not granted it yet and explain how to turn it on, instead of showing an empty list.
 - Run the same recording core there.
 - Add the Mac permission prompts (Screen Recording, Microphone, Camera).
 - Confirm multi-display and computer audio on your macOS version.

@@ -11,6 +11,14 @@ export default defineConfig({
         '@renderer': resolve(__dirname, 'src/renderer/src')
       }
     },
-    plugins: [react()]
+    plugins: [react()],
+    build: {
+      rolldownOptions: {
+        input: {
+          index: resolve(__dirname, 'src/renderer/index.html'),
+          recorder: resolve(__dirname, 'src/renderer/recorder.html')
+        }
+      }
+    }
   }
 })

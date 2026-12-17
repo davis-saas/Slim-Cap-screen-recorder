@@ -14,10 +14,6 @@
     "dist:win": "npm run typecheck && npm run build && electron-builder --win",
     "dist:mac": "npm run typecheck && npm run build && electron-builder --mac"
   },
-  "dependencies": {
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
-  },
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/react": "^19.3.4",
@@ -26,7 +22,12 @@
     "electron": "^45.8.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0"
   }
 }

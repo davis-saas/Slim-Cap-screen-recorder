@@ -11,6 +11,9 @@ files:
   - package.json
 
 asar: true
+# FFmpeg is a program: it has to sit outside app.asar to be run.
+asarUnpack:
+  - node_modules/ffmpeg-static/**
 
 # Close Electron's known ways for other programs to run their own code inside SlimCap.
 # FFmpeg must be started with child_process.spawn/execFile, never fork (fork needs runAsNode).
