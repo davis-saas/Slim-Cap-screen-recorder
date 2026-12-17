@@ -31,7 +31,9 @@ export interface Settings {
   systemAudio: boolean
   /** null = no webcam bubble. */
   cameraDeviceId: string | null
-  bubbleSize: 'small' | 'medium' | 'large'
+  bubbleShape: BubbleShape
+  /** Width of the webcam window in screen points; the height follows from the shape. */
+  bubbleWidth: number
   trayHintShown: boolean
 }
 
@@ -125,9 +127,21 @@ export interface ShortcutResult {
   settings: Settings
 }
 
+/** circle, rounded square, or wide rounded rectangle (16:9). */
+export type BubbleShape = 'circle' | 'square' | 'wide'
+
+export const BUBBLE_MIN_WIDTH = 120
+export const BUBBLE_MAX_WIDTH = 1280
+
+/** Height of the webcam window for a given shape and width. */
+export function bubbleHeight(shape: BubbleShape, width: number): number {
+  return shape === 'wide' ? Math.round((width * 9) / 16) : width
+}
+
 export interface BubbleConfig {
   deviceId: string
-  size: Settings['bubbleSize']
+  shape: BubbleShape
+  width: number
 }
 
 export interface SlimCapApi {
@@ -160,7 +174,11 @@ export interface SlimCapApi {
   /** Used only by the webcam bubble window. */
   bubble: {
     onConfig(listener: (config: BubbleConfig | null) => void): void
-    setSize(size: Settings['bubbleSize']): Promise<void>
+    setShape(shape: BubbleShape): Promise<void>
+    /** Live resize while dragging the corner handle (top-left corner stays put). */
+    resizeTo(width: number): void
+    /** Saves the width once the drag ends. */
+    saveWidth(width: number): Promise<void>
     close(): Promise<void>
     /** Moves the bubble window so its top-left corner is at this screen point. */
     moveTo(x: number, y: number): void
@@ -204,7 +222,9 @@ export const IPC = {
   setCamera: 'camera:set',
 
   bubbleConfig: 'bubble:config',
-  bubbleSetSize: 'bubble:set-size',
+  bubbleSetShape: 'bubble:set-shape',
+  bubbleResize: 'bubble:resize',
+  bubbleSaveWidth: 'bubble:save-width',
   bubbleClose: 'bubble:close',
   bubbleMove: 'bubble:move',
 

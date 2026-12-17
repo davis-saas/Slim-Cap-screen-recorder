@@ -29,7 +29,7 @@ It is written from scratch. It does not reuse Cap's code, name or logo, so none 
 - Record a single app window instead of a whole display.
 - Microphone: pick which one, or none.
 - Computer audio (what you hear through the speakers): on or off. Mixed with the microphone into one sound track.
-- Webcam bubble: an optional round camera window that floats on the screen and is recorded as part of it. You can drag it anywhere, including onto the other display.
+- Webcam bubble: an optional camera window that floats on the screen and is recorded as part of it. You can drag it anywhere, including onto the other display. Three shapes (circle, rounded square, wide 16:9 rounded rectangle) and any size by dragging its corner handle (added after Phase 3 at your request).
 - 3-second countdown, then a small floating bar with timer, pause/resume, stop, and discard.
 - Start and stop with a keyboard shortcut (default Alt+Shift+R, changeable) or from the tray / menu bar icon.
 - No time limit. The recording is written to disk every second while it runs, so a one-hour recording uses no more memory than a one-minute one, and a crash or power cut loses at most the last second.

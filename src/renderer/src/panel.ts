@@ -4,7 +4,7 @@
 //   #bubble                 the round webcam bubble
 
 import './panel.css'
-import type { BubbleConfig, RecordingState, Settings } from '../../shared/api'
+import type { BubbleConfig, BubbleShape, RecordingState } from '../../shared/api'
 
 const api = window.slimcap
 const root = document.getElementById('root')!
@@ -24,7 +24,9 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 /** Small icons, drawn in code so nothing has to be loaded. */
-function icon(kind: 'pause' | 'play' | 'stop' | 'trash' | 'grip' | 'close'): SVGSVGElement {
+type IconKind = 'pause' | 'play' | 'stop' | 'trash' | 'grip' | 'close' | 'circle' | 'square' | 'wide'
+
+function icon(kind: IconKind): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg'
   const svg = document.createElementNS(ns, 'svg')
   svg.setAttribute('width', kind === 'grip' ? '8' : '14')
@@ -38,7 +40,10 @@ function icon(kind: 'pause' | 'play' | 'stop' | 'trash' | 'grip' | 'close'): SVG
       '<path d="M5 1.5h4M2 3.5h10M3.5 3.5l.6 8.2a1 1 0 0 0 1 .8h3.8a1 1 0 0 0 1-.8l.6-8.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
     grip: '<circle cx="2" cy="3" r="1.2"/><circle cx="6" cy="3" r="1.2"/><circle cx="2" cy="7" r="1.2"/><circle cx="6" cy="7" r="1.2"/><circle cx="2" cy="11" r="1.2"/><circle cx="6" cy="11" r="1.2"/>',
     close:
-      '<path d="M3.5 3.5l7 7M10.5 3.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>'
+      '<path d="M3.5 3.5l7 7M10.5 3.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+    circle: '<circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+    square: '<rect x="2" y="2" width="10" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+    wide: '<rect x="0.75" y="3.5" width="12.5" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>'
   }
   svg.setAttribute('fill', 'currentColor')
   svg.innerHTML = shapes[kind]
@@ -149,7 +154,6 @@ function bar(): void {
 function bubble(): void {
   let stream: MediaStream | null = null
   let currentDevice: string | null = null
-  let currentSize: Settings['bubbleSize'] = 'medium'
 
   const video = el('video')
   video.muted = true
@@ -157,22 +161,56 @@ function bubble(): void {
   video.playsInline = true
   const face = el('div', { className: 'bubble-video' }, [el('span', { className: 'bubble-message', text: 'Starting camera…' })])
 
-  const sizeButtons = (['small', 'medium', 'large'] as const).map((size) => {
-    const b = el('button', { text: size[0]!.toUpperCase(), title: `${size[0]!.toUpperCase()}${size.slice(1)} bubble` })
-    b.dataset.size = size
-    b.addEventListener('click', () => void api.bubble.setSize(size))
+  const SHAPE_NAMES: Record<BubbleShape, string> = {
+    circle: 'Circle',
+    square: 'Rounded square',
+    wide: 'Wide (16:9)'
+  }
+  const shapeButtons = (['circle', 'square', 'wide'] as const).map((shape) => {
+    const b = el('button', { title: SHAPE_NAMES[shape] }, [icon(shape)])
+    b.dataset.shape = shape
+    b.addEventListener('click', () => void api.bubble.setShape(shape))
     return b
   })
   const closeBtn = el('button', { title: 'Turn the camera off' }, [icon('close')])
   closeBtn.addEventListener('click', () => void api.bubble.close())
-  const controls = el('div', { className: 'bubble-controls' }, [...sizeButtons, closeBtn])
-  const wrap = el('div', { className: 'bubble' }, [face, controls])
+  const controls = el('div', { className: 'bubble-controls' }, [...shapeButtons, closeBtn])
+  const handle = el('div', { className: 'bubble-resize', title: 'Drag to resize' })
+  const wrap = el('div', { className: 'bubble shape-circle' }, [face, controls, handle])
   root.append(wrap)
+
+  // Resizing: drag the corner handle. The window's top-left corner stays put; main keeps it on screen.
+  let resize: { startX: number; startY: number; startWidth: number; id: number; width: number } | null = null
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    const w = window.innerWidth
+    resize = { startX: e.screenX, startY: e.screenY, startWidth: w, id: e.pointerId, width: w }
+    handle.setPointerCapture(e.pointerId)
+    wrap.classList.add('resizing')
+  })
+  handle.addEventListener('pointermove', (e) => {
+    if (!resize || e.pointerId !== resize.id) return
+    // Follow whichever way the mouse moved further, sideways or up/down (scaled by the shape's proportions).
+    const dx = e.screenX - resize.startX
+    const dy = (e.screenY - resize.startY) * (window.innerWidth / Math.max(1, window.innerHeight))
+    resize.width = Math.round(resize.startWidth + (Math.abs(dx) >= Math.abs(dy) ? dx : dy))
+    api.bubble.resizeTo(resize.width)
+  })
+  const endResize = (e: PointerEvent): void => {
+    if (!resize || e.pointerId !== resize.id) return
+    const width = resize.width
+    resize = null
+    wrap.classList.remove('resizing')
+    void api.bubble.saveWidth(width)
+  }
+  handle.addEventListener('pointerup', endResize)
+  handle.addEventListener('pointercancel', endResize)
 
   // Dragging is done here rather than with a drag region, because a drag region would hide the hover controls.
   let drag: { dx: number; dy: number; id: number } | null = null
   wrap.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || controls.contains(e.target as Node)) return
+    if (e.button !== 0 || controls.contains(e.target as Node) || handle.contains(e.target as Node)) return
     drag = { dx: e.clientX, dy: e.clientY, id: e.pointerId }
     wrap.setPointerCapture(e.pointerId)
     wrap.classList.add('dragging')
@@ -254,8 +292,9 @@ function bubble(): void {
       stopCamera()
       return
     }
-    currentSize = config.size
-    for (const b of sizeButtons) b.classList.toggle('active', b.dataset.size === currentSize)
+    wrap.classList.remove('shape-circle', 'shape-square', 'shape-wide')
+    wrap.classList.add(`shape-${config.shape}`)
+    for (const b of shapeButtons) b.classList.toggle('active', b.dataset.shape === config.shape)
     // Reopen for another camera, or when there is no working picture and none is on its way.
     if (config.deviceId !== currentDevice || (!stream && !opening)) {
       currentDevice = config.deviceId

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { app } from 'electron'
-import type { Settings } from '../shared/api'
+import { BUBBLE_MAX_WIDTH, BUBBLE_MIN_WIDTH, type Settings } from '../shared/api'
 
 // SlimCap's settings and last-used choices, kept in a small JSON file in the app's own data folder.
 
@@ -17,7 +17,8 @@ const DEFAULTS: Settings = {
   micDeviceId: '',
   systemAudio: true,
   cameraDeviceId: null,
-  bubbleSize: 'medium',
+  bubbleShape: 'circle',
+  bubbleWidth: 240,
   trayHintShown: false
 }
 
@@ -45,7 +46,13 @@ export function sanitize(input: unknown, base: Settings): Settings {
   if (v.cameraDeviceId === null || (typeof v.cameraDeviceId === 'string' && v.cameraDeviceId.length < 300)) {
     s.cameraDeviceId = v.cameraDeviceId
   }
-  if (v.bubbleSize === 'small' || v.bubbleSize === 'medium' || v.bubbleSize === 'large') s.bubbleSize = v.bubbleSize
+  if (v.bubbleShape === 'circle' || v.bubbleShape === 'square' || v.bubbleShape === 'wide') s.bubbleShape = v.bubbleShape
+  if (typeof v.bubbleWidth === 'number' && Number.isFinite(v.bubbleWidth)) {
+    s.bubbleWidth = Math.round(Math.min(Math.max(v.bubbleWidth, BUBBLE_MIN_WIDTH), BUBBLE_MAX_WIDTH))
+  } else if (v.bubbleSize === 'small' || v.bubbleSize === 'medium' || v.bubbleSize === 'large') {
+    // Earlier versions had three fixed sizes.
+    s.bubbleWidth = { small: 160, medium: 240, large: 320 }[v.bubbleSize]
+  }
   if (typeof v.trayHintShown === 'boolean') s.trayHintShown = v.trayHintShown
   return s
 }

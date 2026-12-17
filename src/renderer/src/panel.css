@@ -162,6 +162,7 @@ button {
   overflow: hidden;
   background: #18181b;
   border: 3px solid rgba(255, 255, 255, 0.85);
+  transition: border-radius 0.15s;
   display: grid;
   place-items: center;
   color: #8b8b92;
@@ -170,8 +171,45 @@ button {
   padding: 0;
 }
 
+/* The three shapes. Corners scale with the window so a big square still looks like the small one. */
+.bubble.shape-square .bubble-video {
+  border-radius: 14%;
+}
+
+.bubble.shape-wide .bubble-video {
+  border-radius: 7% / 12.5%;
+}
+
 .bubble-message {
   padding: 0 18%;
+}
+
+/* Corner handle for resizing; shown on hover, like the other controls. */
+.bubble-resize {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  cursor: nwse-resize;
+  background:
+    linear-gradient(135deg, transparent 45%, rgba(255, 255, 255, 0.9) 45%, rgba(255, 255, 255, 0.9) 52%, transparent 52%,
+      transparent 64%, rgba(255, 255, 255, 0.9) 64%, rgba(255, 255, 255, 0.9) 71%, transparent 71%),
+    rgba(17, 17, 19, 0.85);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.bubble:hover .bubble-resize,
+.bubble.resizing .bubble-resize {
+  opacity: 1;
+}
+
+.bubble.shape-circle .bubble-resize {
+  /* Sits on the circle's edge rather than in the empty corner outside it. */
+  right: 14%;
+  bottom: 14%;
 }
 
 .bubble-video video {
@@ -198,6 +236,18 @@ button {
 
 .bubble:hover .bubble-controls {
   opacity: 1;
+}
+
+.bubble.shape-wide .bubble-controls {
+  bottom: 10px;
+}
+
+.bubble.resizing .bubble-controls {
+  opacity: 0;
+}
+
+.bubble-controls button svg {
+  display: block;
 }
 
 .bubble-controls button {

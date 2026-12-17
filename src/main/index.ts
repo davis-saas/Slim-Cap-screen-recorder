@@ -13,7 +13,7 @@ import {
   type IpcMainInvokeEvent
 } from 'electron'
 import { IPC, type AppInfo, type RecordingOptions, type Settings, type ShortcutResult } from '../shared/api'
-import { bubbleContents, barContents, moveBubble, panelSourceIds, setBubble } from './panels'
+import { bubbleContents, barContents, moveBubble, panelSourceIds, resizeBubble, setBubble } from './panels'
 import { ensureRecordingDirs, preloadPath, recordingsDir } from './paths'
 import { handleScheme, registerScheme } from './protocol'
 import {
@@ -223,7 +223,11 @@ function applyShortcut(accelerator: string): string | null {
 // ---- webcam bubble ----
 
 function applyCamera(s: Settings): void {
-  setBubble(s.cameraDeviceId !== null ? { deviceId: s.cameraDeviceId, size: s.bubbleSize } : null)
+  const used = setBubble(
+    s.cameraDeviceId !== null ? { deviceId: s.cameraDeviceId, shape: s.bubbleShape, width: s.bubbleWidth } : null
+  )
+  // A shape that would not fit on the screen at the saved width was made smaller: remember that.
+  if (used !== null && used !== s.bubbleWidth) updateSettings({ bubbleWidth: used })
 }
 
 // ---- requests from SlimCap's windows ----
@@ -320,7 +324,8 @@ function registerIpc(): void {
       saveFolder: _f,
       shortcut: _s,
       cameraDeviceId: _c,
-      bubbleSize: _b,
+      bubbleShape: _bs,
+      bubbleWidth: _bw,
       trayHintShown: _t,
       ...rest
     } = change
@@ -385,10 +390,25 @@ function registerIpc(): void {
   })
 
   // Requests from the webcam bubble.
-  ipcMain.handle(IPC.bubbleSetSize, (event, size: unknown) => {
+  ipcMain.handle(IPC.bubbleSetShape, (event, shape: unknown) => {
     assertFrom(event, bubbleContents())
-    if (size !== 'small' && size !== 'medium' && size !== 'large') throw new Error('Invalid size')
-    applyCamera(updateSettings({ bubbleSize: size }))
+    if (shape !== 'circle' && shape !== 'square' && shape !== 'wide') throw new Error('Invalid shape')
+    applyCamera(updateSettings({ bubbleShape: shape }))
+  })
+  ipcMain.on(IPC.bubbleResize, (event, width: unknown) => {
+    try {
+      assertFrom(event, bubbleContents())
+    } catch {
+      return
+    }
+    if (typeof width === 'number') resizeBubble(width)
+  })
+  ipcMain.handle(IPC.bubbleSaveWidth, (event, width: unknown) => {
+    assertFrom(event, bubbleContents())
+    if (typeof width !== 'number' || !Number.isFinite(width)) throw new Error('Invalid size')
+    // The window may have been held back at the screen edge; save what it really is.
+    const used = resizeBubble(width)
+    if (used !== null) updateSettings({ bubbleWidth: used })
   })
   ipcMain.handle(IPC.bubbleClose, (event) => {
     assertFrom(event, bubbleContents())

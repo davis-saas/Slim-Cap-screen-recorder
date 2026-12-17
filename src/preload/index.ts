@@ -43,7 +43,9 @@ const api: SlimCapApi = {
     onConfig: (listener) => {
       subscribe<BubbleConfig | null>(IPC.bubbleConfig, listener)
     },
-    setSize: (size) => ipcRenderer.invoke(IPC.bubbleSetSize, size),
+    setShape: (shape) => ipcRenderer.invoke(IPC.bubbleSetShape, shape),
+    resizeTo: (width) => ipcRenderer.send(IPC.bubbleResize, width),
+    saveWidth: (width) => ipcRenderer.invoke(IPC.bubbleSaveWidth, width),
     close: () => ipcRenderer.invoke(IPC.bubbleClose),
     moveTo: (x, y) => ipcRenderer.send(IPC.bubbleMove, x, y)
   },

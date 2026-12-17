@@ -1,5 +1,11 @@
 import { BrowserWindow, screen, type Display, type WebContents } from 'electron'
-import type { BubbleConfig, Settings } from '../shared/api'
+import {
+  BUBBLE_MAX_WIDTH,
+  BUBBLE_MIN_WIDTH,
+  bubbleHeight,
+  type BubbleConfig,
+  type BubbleShape
+} from '../shared/api'
 import { preloadPath } from './paths'
 import { pageUrl } from './security'
 
@@ -9,7 +15,6 @@ import { pageUrl } from './security'
 const BAR_WIDTH = 340
 const BAR_HEIGHT = 56
 const COUNTDOWN_SIZE = 240
-const BUBBLE_SIZES: Record<Settings['bubbleSize'], number> = { small: 160, medium: 240, large: 320 }
 
 let countdownWin: BrowserWindow | null = null
 let barWin: BrowserWindow | null = null
@@ -129,24 +134,42 @@ export function barContents(): WebContents | null {
 
 // ---- webcam bubble ----
 
-export function setBubble(config: BubbleConfig | null): void {
-  bubbleConfig = config
+/**
+ * The largest width that still fits on the display the bubble is on (at most 90% of it either way),
+ * so a resize can never make the webcam window bigger than the screen.
+ */
+export function clampBubbleWidth(shape: BubbleShape, width: number, area: Electron.Rectangle): number {
+  const ratio = bubbleHeight(shape, 1000) / 1000
+  const max = Math.min(BUBBLE_MAX_WIDTH, area.width * 0.9, (area.height * 0.9) / ratio)
+  return Math.round(Math.min(Math.max(width, BUBBLE_MIN_WIDTH), Math.max(BUBBLE_MIN_WIDTH, max)))
+}
+
+function bubbleDisplayArea(): Electron.Rectangle {
+  if (bubbleWin && !bubbleWin.isDestroyed()) return screen.getDisplayMatching(bubbleWin.getBounds()).workArea
+  return screen.getPrimaryDisplay().workArea
+}
+
+/** Shows, updates or (with null) closes the webcam bubble. Returns the width actually used. */
+export function setBubble(config: BubbleConfig | null): number | null {
   if (!config) {
+    bubbleConfig = null
     if (bubbleWin && !bubbleWin.isDestroyed()) bubbleWin.destroy()
     bubbleWin = null
-    return
+    return null
   }
-  const size = BUBBLE_SIZES[config.size]
+  const width = clampBubbleWidth(config.shape, config.width, bubbleDisplayArea())
+  const height = bubbleHeight(config.shape, width)
+  bubbleConfig = { ...config, width }
   if (bubbleWin && !bubbleWin.isDestroyed()) {
-    // Keep the bottom-left corner where the user put it while changing size.
+    // A new shape keeps the bottom-left corner where the user put it.
     const b = bubbleWin.getBounds()
-    bubbleWin.setBounds({ x: b.x, y: b.y + b.height - size, width: size, height: size })
-    bubbleWin.webContents.send('bubble:config', config)
-    return
+    bubbleWin.setBounds({ x: b.x, y: b.y + b.height - height, width, height })
+    bubbleWin.webContents.send('bubble:config', bubbleConfig)
+    return width
   }
   const area = screen.getPrimaryDisplay().workArea
   const win = panelWindow(
-    { x: area.x + 32, y: area.y + area.height - size - 32, width: size, height: size },
+    { x: area.x + 32, y: area.y + area.height - height - 32, width, height },
     { focusable: true, page: 'bubble' }
   )
   win.webContents.on('did-finish-load', () => {
@@ -157,6 +180,17 @@ export function setBubble(config: BubbleConfig | null): void {
     if (bubbleWin === win) bubbleWin = null
   })
   bubbleWin = win
+  return width
+}
+
+/** Live resize from the corner handle: the top-left corner stays put. Returns the width used. */
+export function resizeBubble(width: number): number | null {
+  if (!bubbleWin || bubbleWin.isDestroyed() || !bubbleConfig || !Number.isFinite(width)) return null
+  const w = clampBubbleWidth(bubbleConfig.shape, width, bubbleDisplayArea())
+  const b = bubbleWin.getBounds()
+  bubbleWin.setBounds({ x: b.x, y: b.y, width: w, height: bubbleHeight(bubbleConfig.shape, w) })
+  bubbleConfig = { ...bubbleConfig, width: w }
+  return w
 }
 
 export function bubbleContents(): WebContents | null {
