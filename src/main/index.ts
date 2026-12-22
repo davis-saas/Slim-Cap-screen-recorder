@@ -15,6 +15,7 @@ import {
 } from 'electron'
 import { IPC, type AppInfo, type RecordingOptions, type Settings, type ShortcutResult } from '../shared/api'
 import { killAllFfmpeg } from './ffmpeg'
+import { copyRecording, deleteRecording, getRecordingDetails, listRecordings, renameRecording } from './library'
 import { bubbleContents, barContents, moveBubble, panelSourceIds, resizeBubble, setBubble } from './panels'
 import { ensureRecordingDirs, preloadPath, recordingsDir } from './paths'
 import {
@@ -328,6 +329,28 @@ function registerIpc(): void {
     assertFrom(event, mainContents())
     await ensureRecordingDirs()
     await shell.openPath(recordingsDir())
+  })
+
+  // The Library (main window only; library.ts checks every file name is a recording in the save folder).
+  ipcMain.handle(IPC.listRecordings, (event) => {
+    assertFrom(event, mainContents())
+    return listRecordings()
+  })
+  ipcMain.handle(IPC.getRecordingDetails, (event, fileName: unknown) => {
+    assertFrom(event, mainContents())
+    return getRecordingDetails(fileName)
+  })
+  ipcMain.handle(IPC.renameRecording, (event, fileName: unknown, newName: unknown) => {
+    assertFrom(event, mainContents())
+    return renameRecording(fileName, newName)
+  })
+  ipcMain.handle(IPC.deleteRecording, (event, fileName: unknown) => {
+    assertFrom(event, mainContents())
+    return deleteRecording(fileName)
+  })
+  ipcMain.handle(IPC.copyRecording, (event, fileName: unknown) => {
+    assertFrom(event, mainContents())
+    return copyRecording(fileName)
   })
 
   // Recording controls: from the main window or the floating control bar.

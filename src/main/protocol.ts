@@ -78,7 +78,9 @@ async function serveApp(url: URL): Promise<Response> {
 async function serveMedia(url: URL, request: Request): Promise<Response> {
   const name = decodePath(url.pathname.replace(/^\/+/, ''))
   // Only files sitting directly in the recordings folder, and only MP4s.
-  if (!name || /[\\/]/.test(name) || extname(name).toLowerCase() !== '.mp4') return notFound()
+  // On a Mac \\ is an ordinary character in a file name; only / separates folders there.
+  const separator = process.platform === 'win32' ? /[\\/]/ : /\//
+  if (!name || separator.test(name) || extname(name).toLowerCase() !== '.mp4') return notFound()
   const file = insideRoot(recordingsDir(), name)
   if (!file) return notFound()
 

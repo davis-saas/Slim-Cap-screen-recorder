@@ -110,6 +110,27 @@ export type RecordingState =
   | { status: 'done'; result: RecordingResult }
   | { status: 'error'; message: string }
 
+/** A finished recording in the save folder, as the Library lists it. */
+export interface LibraryItem {
+  /** File name in the recordings folder, e.g. "SlimCap 2026-12-22 at 10.15.00.mp4". Identifies the item. */
+  fileName: string
+  filePath: string
+  /** slimcap://media/... address the window can play. */
+  mediaUrl: string
+  sizeBytes: number
+  /** Last change of the file, epoch ms (for a recording: when it was saved). */
+  modifiedMs: number
+}
+
+/** What takes FFmpeg a moment to find out, so the Library asks for it per item. */
+export interface LibraryDetails {
+  /** JPEG data URL, or null when no picture could be taken from the file. */
+  thumbnail: string | null
+  durationSec: number
+  width: number
+  height: number
+}
+
 export interface RecoveryReport {
   running: boolean
   recovered: RecordingResult[]
@@ -165,6 +186,16 @@ export interface SlimCapApi {
   onRecovery(listener: (report: RecoveryReport) => void): () => void
   showInFolder(filePath: string): Promise<void>
   openRecordingsFolder(): Promise<void>
+
+  /** Library: every MP4 directly in the recordings folder, newest first. */
+  listRecordings(): Promise<LibraryItem[]>
+  getRecordingDetails(fileName: string): Promise<LibraryDetails>
+  /** New name without ".mp4". Returns the renamed item. */
+  renameRecording(fileName: string, newName: string): Promise<LibraryItem>
+  /** Moves the file to the Recycle Bin (Windows) or Trash (Mac). */
+  deleteRecording(fileName: string): Promise<void>
+  /** Puts the file itself on the clipboard, to paste into a folder, an email or a chat. */
+  copyRecording(fileName: string): Promise<void>
 
   getSettings(): Promise<Settings>
   updateSettings(change: Partial<Settings>): Promise<Settings>
@@ -224,6 +255,11 @@ export const IPC = {
   recovery: 'recovery:update',
   showInFolder: 'file:show-in-folder',
   openRecordingsFolder: 'file:open-recordings-folder',
+  listRecordings: 'library:list',
+  getRecordingDetails: 'library:details',
+  renameRecording: 'library:rename',
+  deleteRecording: 'library:delete',
+  copyRecording: 'library:copy',
 
   getSettings: 'settings:get',
   updateSettings: 'settings:update',

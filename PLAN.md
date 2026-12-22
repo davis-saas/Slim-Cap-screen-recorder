@@ -152,9 +152,17 @@ Each phase ends with something you can try yourself. Sizes are relative effort, 
   - Closing the window keeps SlimCap in the tray; "Quit SlimCap" is in the tray menu. This can be turned off in Settings.
   - Starting from the tray or shortcut uses the last display, microphone and sound choices; if that display is gone, the main display.
 
-### Phase 4 — Library (small to medium)
+### Phase 4 — Library (small to medium) — built and tested on Windows
 - Recording grid with thumbnails, rename, delete, show in folder, copy file.
 - **Done when:** every recording made so far appears, and each action works on both systems.
+- How it works (as built):
+  - "Record" and "Library" tabs at the top. The Library lists every MP4 directly in the save folder, newest first, with a picture, length, date, size and picture size. It refreshes when you come back to SlimCap, so files changed in Explorer/Finder show up.
+  - Click a picture to play the recording inside SlimCap. "‹ Library" (or the Library tab) goes back.
+  - Rename: type a new name, Enter saves, Escape cancels. Names another file already has, or that Windows/macOS cannot store, are refused with a plain reason. Nothing is ever overwritten.
+  - Delete: click twice. The file goes to the Recycle Bin (Windows) or Trash (Mac), never deleted for good. On a drive without one, SlimCap says so and leaves the file.
+  - Copy: puts the file itself on the clipboard, to paste into a folder, an email or a chat.
+  - Pictures are made by FFmpeg once per file and kept in SlimCap's own data folder (`library-cache`); files that are not real MP4s get a plain card and are never opened by FFmpeg.
+- To confirm on the Mac (Phase 2 check): Copy then paste into Finder and Mail (uses the system's file clipboard through AppleScript), Delete goes to the Trash, pictures appear.
 
 ### Phase 5 — Editor (large)
 - Player and timeline with thumbnails.

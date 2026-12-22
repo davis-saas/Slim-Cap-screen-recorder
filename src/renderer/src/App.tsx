@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AppInfo,
   CaptureSource,
+  LibraryDetails,
+  LibraryItem,
   RecordingResult,
   RecordingState,
   RecoveryReport,
@@ -75,6 +77,9 @@ export default function App(): React.JSX.Element {
   const [recovery, setRecovery] = useState<RecoveryReport | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [view, setView] = useState<'record' | 'library'>('record')
+  /** Goes up on every click of the Library tab, so a click also leaves the player and returns to the grid. */
+  const [libraryClicks, setLibraryClicks] = useState(0)
 
   useEffect(() => {
     void api.getAppInfo().then(setInfo)
@@ -110,11 +115,25 @@ export default function App(): React.JSX.Element {
     setShowSettings(false)
   }, [state.status])
   const settingsOpen = showSettings && !busy && !!settings && !!info
+  // A recording (started from here, the tray or the shortcut) always ends on its own review screen.
+  useEffect(() => {
+    if (busy) setView('record')
+  }, [busy])
+  const libraryOpen = view === 'library' && state.status === 'idle' && !settingsOpen && !!info
+
+  const openView = (next: 'record' | 'library'): void => {
+    if (busy) return
+    setShowSettings(false)
+    setView(next)
+    if (next === 'library') setLibraryClicks((n) => n + 1)
+    // Leaving a finished recording's screen (or an error) goes back to the normal start.
+    if (state.status === 'done' || state.status === 'error') void api.resetRecordingState()
+  }
 
   // The picker stays mounted (just hidden) while Settings is open, so the display you picked is kept.
   const setup =
     state.status === 'idle' && settings ? (
-      <div className="view" style={settingsOpen ? { display: 'none' } : undefined}>
+      <div className="view" style={settingsOpen || libraryOpen ? { display: 'none' } : undefined}>
         <SetupView info={info} settings={settings} />
       </div>
     ) : null
@@ -122,6 +141,8 @@ export default function App(): React.JSX.Element {
   let body: React.JSX.Element | null = null
   if (settingsOpen) {
     body = <SettingsView settings={settings!} info={info!} onClose={() => setShowSettings(false)} />
+  } else if (libraryOpen) {
+    body = <LibraryView info={info!} backToGrid={libraryClicks} onRecord={() => openView('record')} />
   } else {
     switch (state.status) {
       case 'idle':
@@ -140,7 +161,7 @@ export default function App(): React.JSX.Element {
         body = <BusyView title="Saving your recording…" detail="This takes a few seconds." />
         break
       case 'done':
-        body = <ReviewView result={state.result} />
+        body = <ReviewView result={state.result} onLibrary={() => openView('library')} />
         break
       case 'error':
         body = <ErrorView message={state.message} info={info} />
@@ -155,6 +176,23 @@ export default function App(): React.JSX.Element {
           <span className="brand-dot" />
           SlimCap
         </div>
+        <nav className="tabs">
+          <button
+            className={`tab ${!settingsOpen && view === 'record' ? 'active' : ''}`}
+            disabled={busy}
+            onClick={() => openView('record')}
+          >
+            Record
+          </button>
+          <button
+            className={`tab ${!settingsOpen && view === 'library' ? 'active' : ''}`}
+            disabled={busy}
+            title={busy ? 'Available once the recording is saved' : undefined}
+            onClick={() => openView('library')}
+          >
+            Library
+          </button>
+        </nav>
         <div className="topbar-actions">
           <button className="link" onClick={() => void api.openRecordingsFolder()}>
             Open recordings folder
@@ -491,7 +529,7 @@ function BusyView({ title, detail }: { title: string; detail: string }): React.J
   )
 }
 
-function ReviewView({ result }: { result: RecordingResult }): React.JSX.Element {
+function ReviewView({ result, onLibrary }: { result: RecordingResult; onLibrary: () => void }): React.JSX.Element {
   return (
     <div className="review">
       {result.warning && <div className="banner warn">{result.warning}</div>}
@@ -507,6 +545,9 @@ function ReviewView({ result }: { result: RecordingResult }): React.JSX.Element 
         </div>
         <button className="secondary" onClick={() => void api.showInFolder(result.filePath)}>
           Show in folder
+        </button>
+        <button className="secondary" onClick={onLibrary}>
+          Library
         </button>
         <button className="primary" onClick={() => void api.resetRecordingState()}>
           New recording
@@ -591,6 +632,419 @@ function RecoveryBanner({ report, onDismiss }: { report: RecoveryReport | null; 
           Dismiss
         </button>
       )}
+    </div>
+  )
+}
+
+// ---- library ----
+
+function formatDate(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/** Same name, size and last change: the same file, so its picture can be reused after a refresh. */
+function detailsKey(item: LibraryItem): string {
+  return `${item.fileName}|${item.sizeBytes}|${item.modifiedMs}`
+}
+
+function displayName(fileName: string): string {
+  return fileName.replace(/\.mp4$/i, '')
+}
+
+function LibraryView({
+  info,
+  backToGrid,
+  onRecord
+}: {
+  info: AppInfo
+  backToGrid: number
+  onRecord: () => void
+}): React.JSX.Element {
+  const [items, setItems] = useState<LibraryItem[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [playing, setPlaying] = useState<LibraryItem | null>(null)
+  const [details, setDetails] = useState<Record<string, LibraryDetails | 'failed'>>({})
+  const loadId = useRef(0)
+
+  const load = useCallback(async () => {
+    const id = ++loadId.current
+    try {
+      const list = await api.listRecordings()
+      if (id !== loadId.current) return
+      setItems(list)
+      setError(null)
+      // The file being played may have been renamed or deleted elsewhere meanwhile.
+      setPlaying((cur) => (cur ? (list.find((i) => i.fileName === cur.fileName) ?? null) : null))
+    } catch (err) {
+      if (id === loadId.current) setError(cleanError(err))
+    }
+  }, [])
+
+  // On open, when the save folder changes, and when you come back to SlimCap (files may have changed in Explorer/Finder).
+  useEffect(() => {
+    setItems(null)
+    setPlaying(null)
+    void load()
+  }, [load, info.recordingsDir])
+  useEffect(() => setPlaying(null), [backToGrid])
+  useEffect(() => {
+    const onFocus = (): void => void load()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [load])
+
+  // Each file's picture and length is asked for once.
+  const requested = useRef(new Set<string>())
+  const requestDetails = useCallback((item: LibraryItem) => {
+    const key = detailsKey(item)
+    if (requested.current.has(key)) return
+    requested.current.add(key)
+    api.getRecordingDetails(item.fileName).then(
+      (d) => setDetails((c) => ({ ...c, [key]: d })),
+      () => setDetails((c) => ({ ...c, [key]: 'failed' }))
+    )
+  }, [])
+
+  const replaceItem = (oldName: string, next: LibraryItem | null): void => {
+    setItems((cur) => {
+      if (!cur) return cur
+      if (!next) return cur.filter((i) => i.fileName !== oldName)
+      return cur.map((i) => (i.fileName === oldName ? next : i))
+    })
+    setPlaying((cur) => (cur && cur.fileName === oldName ? next : cur))
+  }
+
+  if (playing) {
+    const d = details[detailsKey(playing)]
+    return (
+      <LibraryPlayer
+        item={playing}
+        details={d && d !== 'failed' ? d : null}
+        onBack={() => setPlaying(null)}
+        onDeleted={() => replaceItem(playing.fileName, null)}
+      />
+    )
+  }
+
+  return (
+    <div className="library">
+      <div className="library-scroll">
+        <SectionHeader
+          title={items && items.length > 0 ? `Recordings (${items.length})` : 'Recordings'}
+          action={
+            <button className="link" onClick={() => void load()}>
+              Refresh
+            </button>
+          }
+        />
+        {error && <p className="error-text">{error}</p>}
+        {items === null && !error && <p className="muted">Looking for recordings…</p>}
+        {items !== null && items.length === 0 && (
+          <div className="center empty">
+            <h1 className="busy-title">No recordings yet</h1>
+            <p className="muted">Recordings you make are saved in {info.recordingsDir} and appear here.</p>
+            <button className="primary" onClick={onRecord}>
+              Make a recording
+            </button>
+          </div>
+        )}
+        {items !== null && items.length > 0 && (
+          <div className="grid library-grid">
+            {items.map((item) => (
+              <LibraryCard
+                key={item.fileName}
+                item={item}
+                details={details[detailsKey(item)]}
+                platform={info.platform}
+                onVisible={requestDetails}
+                onPlay={() => setPlaying(item)}
+                onRenamed={(next) => replaceItem(item.fileName, next)}
+                onDeleted={() => replaceItem(item.fileName, null)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Shows a short note ("Copied") or an error for a few seconds. */
+function useFlash(): [string | null, boolean, (text: string, isError?: boolean) => void] {
+  const [flash, setFlash] = useState<{ text: string; error: boolean } | null>(null)
+  useEffect(() => {
+    if (!flash) return
+    const t = setTimeout(() => setFlash(null), flash.error ? 8000 : 2500)
+    return () => clearTimeout(t)
+  }, [flash])
+  return [flash?.text ?? null, flash?.error ?? false, (text, isError = false) => setFlash({ text, error: isError })]
+}
+
+/** "Delete" asks for a second click within 3 seconds. */
+function useConfirm(): [boolean, (on: boolean) => void] {
+  const [confirm, setConfirm] = useState(false)
+  useEffect(() => {
+    if (!confirm) return
+    const t = setTimeout(() => setConfirm(false), 3000)
+    return () => clearTimeout(t)
+  }, [confirm])
+  return [confirm, setConfirm]
+}
+
+function binName(platform: string): string {
+  return platform === 'darwin' ? 'Trash' : 'Recycle Bin'
+}
+
+function LibraryCard({
+  item,
+  details,
+  platform,
+  onVisible,
+  onPlay,
+  onRenamed,
+  onDeleted
+}: {
+  item: LibraryItem
+  details: LibraryDetails | 'failed' | undefined
+  platform: string
+  onVisible: (item: LibraryItem) => void
+  onPlay: () => void
+  onRenamed: (next: LibraryItem) => void
+  onDeleted: () => void
+}): React.JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [working, setWorking] = useState(false)
+  const [flash, flashIsError, showFlash] = useFlash()
+  const [confirmDelete, setConfirmDelete] = useConfirm()
+
+  // Pictures are made only for cards that are on screen (or about to be).
+  useEffect(() => {
+    if (details) return
+    const el = ref.current
+    if (!el) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect()
+          onVisible(item)
+        }
+      },
+      { rootMargin: '300px' }
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [details, item, onVisible])
+
+  const ready = details && details !== 'failed' ? details : null
+
+  const saveName = async (): Promise<void> => {
+    const name = draft.trim()
+    if (!editing) return
+    setEditing(false)
+    if (!name || name === displayName(item.fileName)) return
+    setWorking(true)
+    try {
+      onRenamed(await api.renameRecording(item.fileName, name))
+    } catch (err) {
+      showFlash(cleanError(err), true)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const remove = async (): Promise<void> => {
+    if (!confirmDelete) {
+      setConfirmDelete(true)
+      return
+    }
+    setConfirmDelete(false)
+    setWorking(true)
+    try {
+      await api.deleteRecording(item.fileName)
+      onDeleted()
+    } catch (err) {
+      showFlash(cleanError(err), true)
+      setWorking(false)
+    }
+  }
+
+  const copy = async (): Promise<void> => {
+    setWorking(true)
+    try {
+      await api.copyRecording(item.fileName)
+      showFlash('Copied. Paste it into a folder, an email or a chat.')
+    } catch (err) {
+      showFlash(cleanError(err), true)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const portrait = ready ? ready.height > ready.width : false
+  return (
+    <div className="card library-card" ref={ref}>
+      <button className="thumb library-thumb" onClick={onPlay} title="Play">
+        {ready?.thumbnail ? (
+          <img src={ready.thumbnail} alt="" draggable={false} />
+        ) : (
+          <span className="muted small">{details === 'failed' || ready ? 'No preview' : ''}</span>
+        )}
+        {ready && ready.durationSec > 0 && (
+          // Rounded, and never "00:00" for a clip under a second.
+          <span className="duration-badge">{formatDuration(Math.max(1, Math.round(ready.durationSec)))}</span>
+        )}
+        <span className="play-badge" aria-hidden />
+      </button>
+      <div className="card-label">
+        {editing ? (
+          <input
+            className="rename-input"
+            autoFocus
+            value={draft}
+            maxLength={150}
+            onChange={(e) => setDraft(e.target.value)}
+            ref={(el) => {
+              // Select the whole name once when the box opens (not again when you come back from another app).
+              if (el && !el.dataset.selected) {
+                el.dataset.selected = '1'
+                el.select()
+              }
+            }}
+            onBlur={() => {
+              // Switching to another app is not "done typing": keep editing until you come back.
+              if (!document.hasFocus()) return
+              void saveName()
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void saveName()
+              if (e.key === 'Escape') setEditing(false)
+            }}
+          />
+        ) : (
+          <span className="card-name" title={item.fileName}>
+            {displayName(item.fileName)}
+          </span>
+        )}
+        <span className="card-meta">
+          {formatDate(item.modifiedMs)} · {formatBytes(item.sizeBytes)}
+          {ready && ready.width > 0 ? ` · ${ready.width}×${ready.height}${portrait ? ' portrait' : ''}` : ''}
+        </span>
+      </div>
+      <div className="card-actions">
+        <button
+          className="link"
+          disabled={working}
+          onClick={() => {
+            setDraft(displayName(item.fileName))
+            setEditing(true)
+          }}
+        >
+          Rename
+        </button>
+        <button className="link" disabled={working} onClick={() => void copy()}>
+          Copy
+        </button>
+        <button className="link" disabled={working} onClick={() => void api.showInFolder(item.filePath)}>
+          Show in folder
+        </button>
+        <button
+          className={`link danger ${confirmDelete ? 'confirm' : ''}`}
+          disabled={working}
+          title={`Moves the file to the ${binName(platform)}`}
+          onClick={() => void remove()}
+        >
+          {confirmDelete ? 'Click again to delete' : 'Delete'}
+        </button>
+      </div>
+      {flash && <p className={flashIsError ? 'error-text small' : 'muted small'}>{flash}</p>}
+    </div>
+  )
+}
+
+function LibraryPlayer({
+  item,
+  details,
+  onBack,
+  onDeleted
+}: {
+  item: LibraryItem
+  details: LibraryDetails | null
+  onBack: () => void
+  onDeleted: () => void
+}): React.JSX.Element {
+  const [working, setWorking] = useState(false)
+  const [confirm, setConfirm] = useConfirm()
+  const [flash, flashIsError, showFlash] = useFlash()
+  const [unloaded, setUnloaded] = useState(false)
+
+  const remove = async (): Promise<void> => {
+    if (!confirm) {
+      setConfirm(true)
+      return
+    }
+    setConfirm(false)
+    setWorking(true)
+    // Let go of the file first, so nothing in SlimCap is holding it open.
+    setUnloaded(true)
+    await new Promise((r) => setTimeout(r, 100))
+    try {
+      await api.deleteRecording(item.fileName)
+      onDeleted()
+    } catch (err) {
+      setUnloaded(false)
+      showFlash(cleanError(err), true)
+      setWorking(false)
+    }
+  }
+
+  const copy = async (): Promise<void> => {
+    setWorking(true)
+    try {
+      await api.copyRecording(item.fileName)
+      showFlash('Copied. Paste it into a folder, an email or a chat.')
+    } catch (err) {
+      showFlash(cleanError(err), true)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  return (
+    <div className="review">
+      <div className="player">
+        {!unloaded && <video key={item.mediaUrl} src={item.mediaUrl} controls autoPlay preload="metadata" />}
+      </div>
+      <div className="review-bar">
+        <button className="secondary" onClick={onBack}>
+          ‹ Library
+        </button>
+        <div className="review-info">
+          <div className="review-name">{displayName(item.fileName)}</div>
+          <div className="muted">
+            {formatDate(item.modifiedMs)}
+            {details && details.durationSec > 0 ? ` · ${formatDuration(Math.max(1, Math.round(details.durationSec)))}` : ''}
+            {details && details.width > 0 ? ` · ${details.width}×${details.height}` : ''}{' '}
+            ·{' '}
+            {formatBytes(item.sizeBytes)}
+          </div>
+          {flash && <div className={flashIsError ? 'error-text small' : 'muted small'}>{flash}</div>}
+        </div>
+        <button className="secondary" disabled={working} onClick={() => void copy()}>
+          Copy file
+        </button>
+        <button className="secondary" disabled={working} onClick={() => void api.showInFolder(item.filePath)}>
+          Show in folder
+        </button>
+        <button
+          className={`secondary danger ${confirm ? 'confirm' : ''}`}
+          disabled={working}
+          onClick={() => void remove()}
+        >
+          {confirm ? 'Click again to delete' : 'Delete'}
+        </button>
+      </div>
     </div>
   )
 }

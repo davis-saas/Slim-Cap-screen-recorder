@@ -30,6 +30,11 @@ const api: SlimCapApi = {
   onRecovery: (listener) => subscribe<RecoveryReport>(IPC.recovery, listener),
   showInFolder: (filePath) => ipcRenderer.invoke(IPC.showInFolder, filePath),
   openRecordingsFolder: () => ipcRenderer.invoke(IPC.openRecordingsFolder),
+  listRecordings: () => ipcRenderer.invoke(IPC.listRecordings),
+  getRecordingDetails: (fileName) => ipcRenderer.invoke(IPC.getRecordingDetails, fileName),
+  renameRecording: (fileName, newName) => ipcRenderer.invoke(IPC.renameRecording, fileName, newName),
+  deleteRecording: (fileName) => ipcRenderer.invoke(IPC.deleteRecording, fileName),
+  copyRecording: (fileName) => ipcRenderer.invoke(IPC.copyRecording, fileName),
 
   getSettings: () => ipcRenderer.invoke(IPC.getSettings),
   updateSettings: (change) => ipcRenderer.invoke(IPC.updateSettings, change),

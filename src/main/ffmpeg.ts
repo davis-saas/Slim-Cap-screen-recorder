@@ -121,9 +121,8 @@ export interface MediaInfo {
   hasAudio: boolean
 }
 
-/** Reads length, picture size and whether there is sound, from FFmpeg's description of the file. */
-export async function probe(file: string): Promise<MediaInfo> {
-  const { stderr } = await runFfmpeg(['-hide_banner', '-nostdin', '-i', file])
+/** Reads length, picture size and whether there is sound from FFmpeg's description of a file (its log). */
+export function parseMediaInfo(stderr: string): MediaInfo {
   const d = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr)
   const v = /Stream #[^\n]*Video:[^\n]*?,\s(\d{2,5})x(\d{2,5})/.exec(stderr)
   return {
@@ -132,4 +131,43 @@ export async function probe(file: string): Promise<MediaInfo> {
     height: v ? Number(v[2]) : 0,
     hasAudio: /Stream #[^\n]*Audio:/.test(stderr)
   }
+}
+
+/** Reads length, picture size and whether there is sound, from FFmpeg's description of the file. */
+export async function probe(file: string): Promise<MediaInfo> {
+  const { stderr } = await runFfmpeg(['-hide_banner', '-nostdin', '-i', file])
+  return parseMediaInfo(stderr)
+}
+
+/**
+ * Saves one frame of a video as a small JPEG (fitting in 480x270, never stretched) and reads the video's
+ * length and size in the same run. Takes the frame at `atSec`; a video shorter than that gives no picture
+ * (`ok` false), so the caller can try again at 0.
+ */
+export async function makeThumbnail(input: string, output: string, atSec: number): Promise<{ ok: boolean; info: MediaInfo }> {
+  const { code, stderr } = await runFfmpeg([
+    '-hide_banner',
+    '-nostdin',
+    '-y',
+    // Read the file only as MP4, and only from disk: a file that merely ends in .mp4 is never treated as
+    // some other format FFmpeg could guess from its contents.
+    '-protocol_whitelist',
+    'file',
+    '-f',
+    'mov',
+    '-ss',
+    String(atSec),
+    '-i',
+    input,
+    '-frames:v',
+    '1',
+    '-vf',
+    'scale=480:270:force_original_aspect_ratio=decrease',
+    '-q:v',
+    '5',
+    '-f',
+    'image2',
+    output
+  ])
+  return { ok: code === 0 && !/Output file is empty|nothing was encoded/i.test(stderr), info: parseMediaInfo(stderr) }
 }
