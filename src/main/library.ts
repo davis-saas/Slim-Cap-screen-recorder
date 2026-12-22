@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto'
 import { access, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { app, shell } from 'electron'
-import type { LibraryDetails, LibraryItem } from '../shared/api'
-import { makeThumbnail } from './ffmpeg'
+import type { LibraryDetails, LibraryItem, TimelineStrip } from '../shared/api'
+import { makeThumbnail, runFfmpeg } from './ffmpeg'
 import { mediaUrl } from './protocol'
 import { recordingsDir } from './paths'
 
@@ -18,7 +18,7 @@ import { recordingsDir } from './paths'
 const SEPARATOR = process.platform === 'win32' ? /[\\/]/ : /\//
 
 /** The full path of a recording, or an error unless `fileName` is an MP4 sitting directly in the recordings folder. */
-function recordingPath(fileName: unknown): string {
+export function recordingPath(fileName: unknown): string {
   if (
     typeof fileName !== 'string' ||
     fileName.length === 0 ||
@@ -36,7 +36,7 @@ function recordingPath(fileName: unknown): string {
   return full
 }
 
-async function itemFor(fileName: string): Promise<LibraryItem | null> {
+export async function itemFor(fileName: string): Promise<LibraryItem | null> {
   const filePath = recordingPath(fileName)
   try {
     const st = await stat(filePath)
@@ -129,7 +129,7 @@ async function readCached(key: string): Promise<LibraryDetails | null> {
 }
 
 /** True when the file starts like an MP4 ("ftyp" at byte 4). Anything else is not handed to FFmpeg at all. */
-async function looksLikeMp4(file: string): Promise<boolean> {
+export async function looksLikeMp4(file: string): Promise<boolean> {
   const handle = await open(file, 'r').catch(() => null)
   if (!handle) return false
   try {
@@ -196,6 +196,94 @@ export async function getRecordingDetails(fileName: unknown): Promise<LibraryDet
   }
 }
 
+// ---- timeline pictures for the editor ----
+
+/** How many pictures the editor's timeline gets; it repeats the nearest one when zoomed in. */
+const STRIP_COUNT = 48
+const stripInFlight = new Map<string, Promise<TimelineStrip>>()
+
+async function makeStrip(item: LibraryItem, key: string): Promise<TimelineStrip> {
+  if (!(await looksLikeMp4(item.filePath))) return { images: [], durationSec: 0 }
+  const details = await getRecordingDetails(item.fileName)
+  const duration = details.durationSec
+  if (!(duration > 0)) return { images: [], durationSec: 0 }
+  const dir = cacheDir()
+  await mkdir(dir, { recursive: true })
+  const stem = join(dir, `${key}.${process.pid}.tmp.strip`)
+  // FFmpeg runs of 8 pictures each, two at a time: the file is opened once per picture, each time jumping straight
+  // to the nearest full frame before that moment (fast, even in a long recording), and each picture goes to its own
+  // small file. Two decoding threads per picture keep it quick while memory stays well under a gigabyte (all 48
+  // at once with default threads took about 10 GB for a 1440p recording).
+  const BATCH = 8
+  const runBatch = (from: number): Promise<unknown> => {
+    const inputs: string[] = []
+    const outputs: string[] = []
+    for (let i = from; i < Math.min(STRIP_COUNT, from + BATCH); i++) {
+      const t = ((i + 0.5) * duration) / STRIP_COUNT
+      inputs.push('-threads', '2', '-noaccurate_seek', '-protocol_whitelist', 'file', '-f', 'mov', '-ss', t.toFixed(3), '-i', item.filePath)
+      outputs.push('-map', `${i - from}:v:0`, '-frames:v', '1', '-vf', 'scale=-2:90', '-q:v', '6', '-f', 'image2', `${stem}-${i}.jpg`)
+    }
+    return runFfmpeg(['-hide_banner', '-nostdin', '-y', ...inputs, ...outputs])
+  }
+  try {
+    await withJobSlot(async () => {
+      for (let from = 0; from < STRIP_COUNT; from += 2 * BATCH) {
+        await Promise.all([runBatch(from), ...(from + BATCH < STRIP_COUNT ? [runBatch(from + BATCH)] : [])])
+      }
+    })
+    const images: string[] = []
+    let last: string | null = null
+    const found: Array<string | null> = []
+    for (let i = 0; i < STRIP_COUNT; i++) {
+      const jpg = await readFile(`${stem}-${i}.jpg`).catch(() => null)
+      found.push(jpg && jpg.length > 0 ? `data:image/jpeg;base64,${jpg.toString('base64')}` : null)
+    }
+    // A moment with no picture (e.g. a still window at the very end) borrows its neighbour's.
+    for (const img of found) {
+      if (img) last = img
+      images.push(img ?? last ?? '')
+    }
+    const firstReal = found.find((x) => x) ?? ''
+    for (let i = 0; i < images.length && !images[i]; i++) images[i] = firstReal
+    const strip: TimelineStrip = firstReal ? { images, durationSec: duration } : { images: [], durationSec: duration }
+    if (firstReal) {
+      const temp = join(dir, `${key}.${process.pid}.tmp.json`)
+      await writeFile(temp, JSON.stringify(strip))
+      await rename(temp, join(dir, `${key}.strip.json`))
+    }
+    return strip
+  } finally {
+    await Promise.all(
+      Array.from({ length: STRIP_COUNT }, (_, i) => rm(`${stem}-${i}.jpg`, { force: true }).catch(() => undefined))
+    )
+  }
+}
+
+/** Pictures along the whole recording, for the editor's timeline (made once per file, then cached). */
+export async function getTimelineStrip(fileName: unknown): Promise<TimelineStrip> {
+  recordingPath(fileName)
+  const item = await itemFor(fileName as string)
+  if (!item) throw new Error('That recording is no longer in the folder.')
+  const key = cacheKey(item)
+  const pending = stripInFlight.get(key)
+  if (pending) return pending
+  const job = (async () => {
+    try {
+      const cached = JSON.parse(await readFile(join(cacheDir(), `${key}.strip.json`), 'utf8')) as TimelineStrip
+      if (Array.isArray(cached.images) && typeof cached.durationSec === 'number') return cached
+    } catch {
+      /* not made yet */
+    }
+    return makeStrip(item, key)
+  })()
+  stripInFlight.set(key, job)
+  try {
+    return await job
+  } finally {
+    stripInFlight.delete(key)
+  }
+}
+
 /** Removes pictures of files that are no longer in the folder (deleted, renamed or changed elsewhere). */
 let pruning = false
 async function pruneCache(items: LibraryItem[]): Promise<void> {
@@ -204,6 +292,7 @@ async function pruneCache(items: LibraryItem[]): Promise<void> {
   try {
     const keep = new Set(items.map(cacheKey))
     for (const key of inFlight.keys()) keep.add(key)
+    for (const key of stripInFlight.keys()) keep.add(key)
     const files = await readdir(cacheDir()).catch(() => [] as string[])
     await Promise.all(
       files.map(async (f) => {
@@ -324,7 +413,7 @@ export async function renameRecording(fileName: unknown, newName: unknown): Prom
   const oldKey = cacheKey(before)
   const newKey = cacheKey(after)
   if (oldKey !== newKey) {
-    for (const ext of ['.json', '.jpg']) {
+    for (const ext of ['.json', '.jpg', '.strip.json']) {
       await rename(join(cacheDir(), oldKey + ext), join(cacheDir(), newKey + ext)).catch(() => undefined)
     }
   }

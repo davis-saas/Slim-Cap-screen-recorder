@@ -15,7 +15,15 @@ import {
 } from 'electron'
 import { IPC, type AppInfo, type RecordingOptions, type Settings, type ShortcutResult } from '../shared/api'
 import { killAllFfmpeg } from './ffmpeg'
-import { copyRecording, deleteRecording, getRecordingDetails, listRecordings, renameRecording } from './library'
+import { cancelExport, exportEdit, isExporting, removeStaleExports, whenExportDone } from './editing'
+import {
+  copyRecording,
+  deleteRecording,
+  getRecordingDetails,
+  getTimelineStrip,
+  listRecordings,
+  renameRecording
+} from './library'
 import { bubbleContents, barContents, moveBubble, panelSourceIds, resizeBubble, setBubble } from './panels'
 import { ensureRecordingDirs, preloadPath, recordingsDir } from './paths'
 import {
@@ -63,6 +71,39 @@ lockDownWebContents()
 let mainWindow: BrowserWindow | null = null
 /** Set once the user really quits, so closing the window no longer just hides it. */
 let quitRequested = false
+/** The editor has changes that are not saved yet (reported by the main window). */
+let editorDirty = false
+/** The user already said "Quit anyway" / "Close anyway" for unsaved edits or a save in progress. */
+let lossConfirmed = false
+
+const EXPORT_BLOCKS_RECORDING =
+  'An edited video is being saved. Wait for it to finish (or cancel it in the editor), then start the recording.'
+
+/**
+ * Asks before something would throw away an edit: unsaved changes, or an edited video still being saved.
+ * Resolves true when it is fine to go ahead.
+ */
+async function confirmLosingEdits(action: 'quit' | 'close'): Promise<boolean> {
+  if (lossConfirmed || (!isExporting() && !editorDirty)) return true
+  const saving = isExporting()
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+  if (parent) showMainWindow()
+  const options: Electron.MessageBoxOptions = {
+    type: 'warning',
+    buttons: ['Keep SlimCap open', action === 'quit' ? 'Quit anyway' : 'Close anyway'],
+    defaultId: 0,
+    cancelId: 0,
+    message: saving ? 'Your edited video is still being saved.' : 'You have edits that are not saved yet.',
+    detail: saving
+      ? 'If you go ahead, the edited video is not saved. Your original recording is not affected.'
+      : 'If you go ahead, those edits are lost. Your original recording is not affected.'
+  }
+  const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+  if (response !== 1) return false
+  lossConfirmed = true
+  return true
+}
+let askingAboutLoss = false
 
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -89,6 +130,17 @@ function createMainWindow(): BrowserWindow {
 
   // Closing the window keeps SlimCap running in the tray (unless turned off in Settings).
   win.on('close', (event) => {
+    // Closing for real (not just to the tray) loses the editor: ask first if that loses work.
+    if (!quitRequested && !getSettings().closeToTray && !lossConfirmed && (isExporting() || editorDirty)) {
+      event.preventDefault()
+      if (askingAboutLoss) return
+      askingAboutLoss = true
+      void confirmLosingEdits('close').then((ok) => {
+        askingAboutLoss = false
+        if (ok && !win.isDestroyed()) win.close()
+      })
+      return
+    }
     if (quitRequested || !getSettings().closeToTray) return
     event.preventDefault()
     win.hide()
@@ -106,6 +158,10 @@ function createMainWindow(): BrowserWindow {
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
+    // The editor went with the window: nothing would be left to show or cancel a save in progress.
+    cancelExport()
+    editorDirty = false
+    lossConfirmed = false
     // The hidden capture window would otherwise keep the app (and a recording) alive with no way to stop it.
     if (process.platform !== 'darwin') app.quit()
     else if (isBusy()) void stop()
@@ -159,6 +215,7 @@ async function startWithLastChoices(): Promise<void> {
   try {
     const sources = await listSources([mainWindow?.getMediaSourceId() ?? '', ...panelSourceIds()])
     if (ticket.cancelled || isBusy()) return
+    if (isExporting()) throw new Error(EXPORT_BLOCKS_RECORDING)
     const source =
       sources.find((x) => x.id === s.lastSourceId) ?? sources.find((x) => x.isPrimary) ?? sources.find((x) => x.kind === 'screen')
     if (!source) throw new Error('No screen was found to record.')
@@ -305,6 +362,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.startRecording, (event, options: RecordingOptions) => {
     assertFrom(event, mainContents())
     if (!validOptions(options)) throw new Error('Invalid recording options')
+    if (isExporting()) throw new Error(EXPORT_BLOCKS_RECORDING)
     // Remembered for next time, and for starting from the tray or shortcut.
     updateSettings({ lastSourceId: options.sourceId })
     return start({ sourceId: options.sourceId, micDeviceId: options.micDeviceId, systemAudio: options.systemAudio })
@@ -351,6 +409,31 @@ function registerIpc(): void {
   ipcMain.handle(IPC.copyRecording, (event, fileName: unknown) => {
     assertFrom(event, mainContents())
     return copyRecording(fileName)
+  })
+
+  // The editor.
+  ipcMain.handle(IPC.getTimelineStrip, (event, fileName: unknown) => {
+    assertFrom(event, mainContents())
+    return getTimelineStrip(fileName)
+  })
+  ipcMain.handle(IPC.exportEdit, (event, fileName: unknown, segments: unknown) => {
+    assertFrom(event, mainContents())
+    // Saving an edit works the computer hard; it must not slow down a recording or its saving.
+    if (isBusy() || isRecovering()) throw new Error('An edited video can be saved once the current recording is saved.')
+    return exportEdit(fileName, segments, (progress) => mainContents()?.send(IPC.exportProgress, progress))
+  })
+  ipcMain.handle(IPC.cancelExport, (event) => {
+    assertFrom(event, mainContents())
+    cancelExport()
+  })
+  ipcMain.on(IPC.editorDirty, (event, dirty: unknown) => {
+    try {
+      assertFrom(event, mainContents())
+    } catch {
+      return
+    }
+    editorDirty = dirty === true
+    if (!editorDirty) lossConfirmed = false
   })
 
   // Recording controls: from the main window or the floating control bar.
@@ -402,7 +485,9 @@ function registerIpc(): void {
         ? 'The save folder can be changed once the current recording is saved.'
         : isRecovering()
           ? 'The save folder can be changed once SlimCap has finished saving the interrupted recording.'
-          : null
+          : isExporting()
+            ? 'The save folder can be changed once the edited video is saved.'
+            : null
     const before = busyMessage()
     if (before) throw new Error(before)
     let folder = ''
@@ -432,7 +517,7 @@ function registerIpc(): void {
     // A finished recording on screen lives in the old folder; go back to the start screen.
     resetState()
     // Finish anything a crash left behind in the new folder too.
-    void recoverInterrupted()
+    void recoverInterrupted().then(() => removeStaleExports())
     return s
   })
   ipcMain.handle(IPC.setShortcut, (event, accelerator: unknown): ShortcutResult => {
@@ -552,7 +637,7 @@ if (!app.requestSingleInstanceLock()) {
 
     showMainWindow()
     applyCamera(getSettings())
-    void recoverInterrupted()
+    void recoverInterrupted().then(() => removeStaleExports())
 
     // Mac: clicking the Dock icon with no window open reopens it.
     // Mac: clicking the Dock icon while recording would put the window into the video; the menu bar icon
@@ -572,16 +657,29 @@ if (!app.requestSingleInstanceLock()) {
   let quitting = false
   let forceQuit = false
   app.on('before-quit', (event) => {
+    // Unsaved edits or an edited video being saved: ask first (once).
+    if (!forceQuit && !lossConfirmed && (isExporting() || editorDirty)) {
+      event.preventDefault()
+      if (askingAboutLoss) return
+      askingAboutLoss = true
+      void confirmLosingEdits('quit').then((ok) => {
+        askingAboutLoss = false
+        if (ok) app.quit()
+      })
+      return
+    }
     quitRequested = true
-    if (forceQuit || (!isBusy() && !isRecovering())) return
+    if (forceQuit || (!isBusy() && !isRecovering() && !isExporting())) return
     event.preventDefault()
+    // A half-saved edited video is simply dropped (the original and your edit's source are untouched).
+    cancelExport()
     if (quitting) return
     quitting = true
     let timer: NodeJS.Timeout | null = null
     const gaveUp = new Promise<'timeout'>((r) => {
       timer = setTimeout(() => r('timeout'), QUIT_WAIT_MS)
     })
-    const done = stop().then(() => Promise.all([whenSettled(), whenRecoveryDone()]))
+    const done = stop().then(() => Promise.all([whenSettled(), whenRecoveryDone(), whenExportDone()]))
     void Promise.race([done, gaveUp])
       .then((outcome) => {
         if (outcome === 'timeout') {

@@ -759,3 +759,270 @@ select {
   padding-top: 60px;
   text-align: center;
 }
+
+/* ---- Phase 5: editor ---- */
+
+.link.strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.editor {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.editor-player {
+  cursor: pointer;
+}
+
+.editor-message {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px 6px;
+  flex-wrap: wrap;
+}
+
+.editor-time {
+  font-variant-numeric: tabular-nums;
+  margin-left: 6px;
+}
+
+.secondary.icon {
+  min-width: 72px;
+}
+
+.zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+}
+
+.zoom input {
+  width: 110px;
+}
+
+.timeline {
+  margin: 4px 20px 0;
+  height: 100px;
+  overflow-y: hidden;
+  background: #0b0b0c;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.timeline.placeholder {
+  display: grid;
+  place-items: center;
+}
+
+.timeline.disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.tl-inner {
+  position: relative;
+  height: 100%;
+  touch-action: none;
+}
+
+.tl-loading {
+  position: absolute;
+  left: 10px;
+  top: 18px;
+}
+
+.tl-ruler {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 22px;
+  cursor: ew-resize;
+  border-bottom: 1px solid var(--line);
+}
+
+.tl-tick {
+  position: absolute;
+  top: 0;
+  height: 22px;
+  padding: 4px 0 0 4px;
+  border-left: 1px solid #3a3a42;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tl-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 28px;
+  height: 54px;
+  cursor: crosshair;
+}
+
+.tl-tiles {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  pointer-events: none;
+  background: #1a1a1e;
+}
+
+.tl-tiles img {
+  position: absolute;
+  top: 0;
+  object-fit: cover;
+  border-right: 1px solid rgba(0, 0, 0, 0.5);
+}
+
+.tl-removed {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+}
+
+.tl-removed.cut {
+  background: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.78) 0 6px, rgba(255, 59, 48, 0.35) 6px 12px);
+  border-left: 1px solid var(--record);
+  border-right: 1px solid var(--record);
+}
+
+.tl-removed.picked {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+
+.tl-selection {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  background: rgba(76, 141, 255, 0.28);
+  border: 2px solid var(--selected);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.tl-sel-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+
+.tl-sel-handle.start {
+  left: -7px;
+}
+
+.tl-sel-handle.end {
+  right: -7px;
+}
+
+.tl-trim {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 12px;
+  margin-left: -6px;
+  background: #ffcc00;
+  border-radius: 3px;
+  cursor: ew-resize;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+}
+
+.tl-trim::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 18px;
+  bottom: 18px;
+  width: 2px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.tl-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  pointer-events: none;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
+}
+
+.tl-playhead::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -5px;
+  border-style: solid;
+  border-width: 8px 6px 0 6px;
+  border-color: #fff transparent transparent transparent;
+}
+
+.editor-hint {
+  margin: 6px 20px 10px;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: grid;
+  place-items: center;
+  z-index: 10;
+}
+
+.modal {
+  width: min(420px, 90%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: stretch;
+  text-align: center;
+}
+
+.modal h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.progress {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  background: var(--selected);
+  transition: width 0.2s;
+}

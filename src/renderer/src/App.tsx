@@ -10,29 +10,12 @@ import type {
   Settings
 } from '../../shared/api'
 
+import { Editor } from './Editor'
+import { cleanError, formatBytes, formatDuration, useConfirm, useFlash } from './util'
+
 const api = window.slimcap
 
 // ---- small helpers ----
-
-function formatDuration(totalSec: number): string {
-  const s = Math.max(0, Math.floor(totalSec))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const sec = s % 60
-  const mm = String(m).padStart(2, '0')
-  const ss = String(sec).padStart(2, '0')
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(0, Math.round(bytes / 1024))} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
-
-function cleanError(err: unknown): string {
-  return String((err as Error)?.message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-}
 
 const NO_MIC = '__none__'
 const NO_CAMERA = '__none__'
@@ -80,6 +63,10 @@ export default function App(): React.JSX.Element {
   const [view, setView] = useState<'record' | 'library'>('record')
   /** Goes up on every click of the Library tab, so a click also leaves the player and returns to the grid. */
   const [libraryClicks, setLibraryClicks] = useState(0)
+  /** "Edit" on the screen after a recording: the Library opens that file in the editor. */
+  const [editRequest, setEditRequest] = useState<{ fileName: string; n: number } | null>(null)
+  /** The editor's state, if one is open: leaving it must not silently lose changes or a save. */
+  const editorStatus = useRef<{ fileName: string; dirty: boolean; saving: boolean } | null>(null)
 
   useEffect(() => {
     void api.getAppInfo().then(setInfo)
@@ -115,14 +102,18 @@ export default function App(): React.JSX.Element {
     setShowSettings(false)
   }, [state.status])
   const settingsOpen = showSettings && !busy && !!settings && !!info
-  // A recording (started from here, the tray or the shortcut) always ends on its own review screen.
-  useEffect(() => {
-    if (busy) setView('record')
-  }, [busy])
-  const libraryOpen = view === 'library' && state.status === 'idle' && !settingsOpen && !!info
+  // The Library (and an edit in progress) stays loaded while a recording runs or Settings is open, just hidden,
+  // so nothing is lost. A recording always ends on its own review screen.
+  const libraryMounted = view === 'library' && !!info && !!settings
+  const libraryOpen = libraryMounted && state.status === 'idle' && !settingsOpen
 
   const openView = (next: 'record' | 'library'): void => {
     if (busy) return
+    const es = editorStatus.current
+    if (next === 'record' && es && view === 'library') {
+      if (es.saving) return
+      if (es.dirty && !window.confirm(LOSE_EDITS)) return
+    }
     setShowSettings(false)
     setView(next)
     if (next === 'library') setLibraryClicks((n) => n + 1)
@@ -142,7 +133,7 @@ export default function App(): React.JSX.Element {
   if (settingsOpen) {
     body = <SettingsView settings={settings!} info={info!} onClose={() => setShowSettings(false)} />
   } else if (libraryOpen) {
-    body = <LibraryView info={info!} backToGrid={libraryClicks} onRecord={() => openView('record')} />
+    body = null
   } else {
     switch (state.status) {
       case 'idle':
@@ -161,7 +152,24 @@ export default function App(): React.JSX.Element {
         body = <BusyView title="Saving your recording…" detail="This takes a few seconds." />
         break
       case 'done':
-        body = <ReviewView result={state.result} onLibrary={() => openView('library')} />
+        body = (
+          <ReviewView
+            result={state.result}
+            onLibrary={() => openView('library')}
+            onEdit={() => {
+              const es = editorStatus.current
+              const other = es && view === 'library' && es.fileName !== state.result.fileName
+              // Another video is being edited: keep that edit unless you say it can go.
+              if (other && (es.saving || (es.dirty && !window.confirm(LOSE_EDITS)))) {
+                openView('library')
+                return
+              }
+              setEditRequest((r) => ({ fileName: state.result.fileName, n: (r?.n ?? 0) + 1 }))
+              openView('library')
+            }}
+            onNew={() => openView('record')}
+          />
+        )
         break
       case 'error':
         body = <ErrorView message={state.message} info={info} />
@@ -210,6 +218,21 @@ export default function App(): React.JSX.Element {
       <RecoveryBanner report={recovery} onDismiss={() => setRecovery(null)} />
       <main className="content">
         {setup}
+        {libraryMounted && (
+          <div className="view" style={libraryOpen ? undefined : { display: 'none' }}>
+            <LibraryView
+              info={info!}
+              active={libraryOpen}
+              backToGrid={libraryClicks}
+              editRequest={editRequest}
+              onEditHandled={() => setEditRequest(null)}
+              onEditorStatus={(s) => {
+                editorStatus.current = s
+              }}
+              onRecord={() => openView('record')}
+            />
+          </div>
+        )}
         {body}
       </main>
     </div>
@@ -529,7 +552,17 @@ function BusyView({ title, detail }: { title: string; detail: string }): React.J
   )
 }
 
-function ReviewView({ result, onLibrary }: { result: RecordingResult; onLibrary: () => void }): React.JSX.Element {
+function ReviewView({
+  result,
+  onLibrary,
+  onEdit,
+  onNew
+}: {
+  result: RecordingResult
+  onLibrary: () => void
+  onEdit: () => void
+  onNew: () => void
+}): React.JSX.Element {
   return (
     <div className="review">
       {result.warning && <div className="banner warn">{result.warning}</div>}
@@ -549,7 +582,10 @@ function ReviewView({ result, onLibrary }: { result: RecordingResult; onLibrary:
         <button className="secondary" onClick={onLibrary}>
           Library
         </button>
-        <button className="primary" onClick={() => void api.resetRecordingState()}>
+        <button className="secondary" onClick={onEdit}>
+          Edit
+        </button>
+        <button className="primary" onClick={onNew}>
           New recording
         </button>
       </div>
@@ -651,18 +687,30 @@ function displayName(fileName: string): string {
   return fileName.replace(/\.mp4$/i, '')
 }
 
+const LOSE_EDITS = 'You have edits that are not saved yet. Leave the editor and lose them?'
+
 function LibraryView({
   info,
+  active,
   backToGrid,
+  editRequest,
+  onEditHandled,
+  onEditorStatus,
   onRecord
 }: {
   info: AppInfo
+  /** False while hidden (a recording, Settings): videos stop playing. */
+  active: boolean
   backToGrid: number
+  editRequest: { fileName: string; n: number } | null
+  onEditHandled: () => void
+  onEditorStatus: (s: { fileName: string; dirty: boolean; saving: boolean } | null) => void
   onRecord: () => void
 }): React.JSX.Element {
   const [items, setItems] = useState<LibraryItem[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [playing, setPlaying] = useState<LibraryItem | null>(null)
+  const [editing, setEditing] = useState<LibraryItem | null>(null)
   const [details, setDetails] = useState<Record<string, LibraryDetails | 'failed'>>({})
   const loadId = useRef(0)
 
@@ -673,8 +721,9 @@ function LibraryView({
       if (id !== loadId.current) return
       setItems(list)
       setError(null)
-      // The file being played may have been renamed or deleted elsewhere meanwhile.
+      // The file being played or edited may have been renamed or deleted elsewhere meanwhile.
       setPlaying((cur) => (cur ? (list.find((i) => i.fileName === cur.fileName) ?? null) : null))
+      // An open editor stays (with a note) even if its file went away, so the edit isn't silently thrown out.
     } catch (err) {
       if (id === loadId.current) setError(cleanError(err))
     }
@@ -684,8 +733,32 @@ function LibraryView({
   useEffect(() => {
     setItems(null)
     setPlaying(null)
+    setEditing(null)
     void load()
   }, [load, info.recordingsDir])
+
+  // Opened from the screen after a recording: go straight to the editor for that file.
+  const handledRequest = useRef(0)
+  const reloadedFor = useRef(0)
+  useEffect(() => {
+    if (!editRequest || editRequest.n === handledRequest.current || !items) return
+    const it = items.find((i) => i.fileName === editRequest.fileName)
+    if (!it) {
+      // The list may predate the new recording: look once more, then give up.
+      if (reloadedFor.current !== editRequest.n) {
+        reloadedFor.current = editRequest.n
+        void load()
+      } else {
+        handledRequest.current = editRequest.n
+        onEditHandled()
+      }
+      return
+    }
+    handledRequest.current = editRequest.n
+    onEditHandled()
+    setPlaying(null)
+    setEditing(it)
+  }, [editRequest, items, load, onEditHandled])
   useEffect(() => setPlaying(null), [backToGrid])
   useEffect(() => {
     const onFocus = (): void => void load()
@@ -714,13 +787,38 @@ function LibraryView({
     setPlaying((cur) => (cur && cur.fileName === oldName ? next : cur))
   }
 
+  if (editing) {
+    return (
+      <Editor
+        key={editing.fileName}
+        item={editing}
+        active={active}
+        platform={info.platform}
+        closeRequest={backToGrid}
+        missing={!!items && !items.some((i) => i.fileName === editing.fileName)}
+        onStatus={(s) => onEditorStatus(s ? { fileName: editing.fileName, ...s } : null)}
+        onClose={() => setEditing(null)}
+        onSaved={(saved) => setItems((cur) => (cur ? [saved, ...cur.filter((i) => i.fileName !== saved.fileName)] : cur))}
+        onOpenSaved={(saved) => {
+          setEditing(null)
+          setPlaying(saved)
+        }}
+      />
+    )
+  }
+
   if (playing) {
     const d = details[detailsKey(playing)]
     return (
       <LibraryPlayer
         item={playing}
+        active={active}
         details={d && d !== 'failed' ? d : null}
         onBack={() => setPlaying(null)}
+        onEdit={() => {
+          setEditing(playing)
+          setPlaying(null)
+        }}
         onDeleted={() => replaceItem(playing.fileName, null)}
       />
     )
@@ -758,6 +856,7 @@ function LibraryView({
                 platform={info.platform}
                 onVisible={requestDetails}
                 onPlay={() => setPlaying(item)}
+                onEdit={() => setEditing(item)}
                 onRenamed={(next) => replaceItem(item.fileName, next)}
                 onDeleted={() => replaceItem(item.fileName, null)}
               />
@@ -767,28 +866,6 @@ function LibraryView({
       </div>
     </div>
   )
-}
-
-/** Shows a short note ("Copied") or an error for a few seconds. */
-function useFlash(): [string | null, boolean, (text: string, isError?: boolean) => void] {
-  const [flash, setFlash] = useState<{ text: string; error: boolean } | null>(null)
-  useEffect(() => {
-    if (!flash) return
-    const t = setTimeout(() => setFlash(null), flash.error ? 8000 : 2500)
-    return () => clearTimeout(t)
-  }, [flash])
-  return [flash?.text ?? null, flash?.error ?? false, (text, isError = false) => setFlash({ text, error: isError })]
-}
-
-/** "Delete" asks for a second click within 3 seconds. */
-function useConfirm(): [boolean, (on: boolean) => void] {
-  const [confirm, setConfirm] = useState(false)
-  useEffect(() => {
-    if (!confirm) return
-    const t = setTimeout(() => setConfirm(false), 3000)
-    return () => clearTimeout(t)
-  }, [confirm])
-  return [confirm, setConfirm]
 }
 
 function binName(platform: string): string {
@@ -801,6 +878,7 @@ function LibraryCard({
   platform,
   onVisible,
   onPlay,
+  onEdit,
   onRenamed,
   onDeleted
 }: {
@@ -809,6 +887,7 @@ function LibraryCard({
   platform: string
   onVisible: (item: LibraryItem) => void
   onPlay: () => void
+  onEdit: () => void
   onRenamed: (next: LibraryItem) => void
   onDeleted: () => void
 }): React.JSX.Element {
@@ -933,6 +1012,9 @@ function LibraryCard({
         </span>
       </div>
       <div className="card-actions">
+        <button className="link strong" disabled={working} onClick={onEdit}>
+          Edit
+        </button>
         <button
           className="link"
           disabled={working}
@@ -965,16 +1047,25 @@ function LibraryCard({
 
 function LibraryPlayer({
   item,
+  active,
   details,
   onBack,
+  onEdit,
   onDeleted
 }: {
   item: LibraryItem
+  active: boolean
   details: LibraryDetails | null
   onBack: () => void
+  onEdit: () => void
   onDeleted: () => void
 }): React.JSX.Element {
   const [working, setWorking] = useState(false)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  // Hidden (a recording started): stop, so it is not heard in the recording.
+  useEffect(() => {
+    if (!active) videoRef.current?.pause()
+  }, [active])
   const [confirm, setConfirm] = useConfirm()
   const [flash, flashIsError, showFlash] = useFlash()
   const [unloaded, setUnloaded] = useState(false)
@@ -1014,7 +1105,7 @@ function LibraryPlayer({
   return (
     <div className="review">
       <div className="player">
-        {!unloaded && <video key={item.mediaUrl} src={item.mediaUrl} controls autoPlay preload="metadata" />}
+        {!unloaded && <video ref={videoRef} key={item.mediaUrl} src={item.mediaUrl} controls autoPlay preload="metadata" />}
       </div>
       <div className="review-bar">
         <button className="secondary" onClick={onBack}>
@@ -1031,6 +1122,9 @@ function LibraryPlayer({
           </div>
           {flash && <div className={flashIsError ? 'error-text small' : 'muted small'}>{flash}</div>}
         </div>
+        <button className="secondary" disabled={working} onClick={onEdit}>
+          Edit
+        </button>
         <button className="secondary" disabled={working} onClick={() => void copy()}>
           Copy file
         </button>

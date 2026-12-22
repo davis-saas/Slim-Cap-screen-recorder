@@ -19,6 +19,21 @@ interface RunResult {
   stderr: string
 }
 
+export interface RunOptions {
+  /** Called with each piece of FFmpeg's log as it arrives (used for progress). */
+  onStderr?: (text: string) => void
+  /** Stops FFmpeg; the run then fails with FfmpegCancelled. */
+  signal?: AbortSignal
+}
+
+/** The run was stopped on purpose (Cancel, or quitting). */
+export class FfmpegCancelled extends Error {
+  constructor() {
+    super('Cancelled')
+    this.name = 'FfmpegCancelled'
+  }
+}
+
 /** FFmpeg prints progress about twice a second; this long without a word means it is stuck. */
 const SILENCE_LIMIT_MS = 90_000
 
@@ -30,12 +45,22 @@ export function killAllFfmpeg(): void {
 }
 
 /** Runs FFmpeg (spawn, never fork: SlimCap's security settings block fork). Keeps the last 64 KB of its log. */
-export function runFfmpeg(args: string[]): Promise<RunResult> {
+export function runFfmpeg(args: string[], options: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolvePromise, reject) => {
+    if (options.signal?.aborted) {
+      reject(new FfmpegCancelled())
+      return
+    }
     const child = spawn(ffmpegPath(), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     running.add(child)
     let stderr = ''
     let stuck = false
+    let cancelled = false
+    const onAbort = (): void => {
+      cancelled = true
+      child.kill()
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true })
     let watchdog: NodeJS.Timeout | null = null
     const arm = (): void => {
       if (watchdog) clearTimeout(watchdog)
@@ -49,6 +74,7 @@ export function runFfmpeg(args: string[]): Promise<RunResult> {
     let secondPass = false
     child.stderr.on('data', (text: string) => {
       stderr = (stderr + text).slice(-65536)
+      options.onStderr?.(text)
       // "faststart" then rewrites the whole file silently, which can take minutes for a long recording on a
       // slow drive; that is not a hang, so the watchdog stands down for it (quitting still has its own limit).
       if (!secondPass && /Starting second pass/.test(stderr.slice(-4096))) {
@@ -61,6 +87,7 @@ export function runFfmpeg(args: string[]): Promise<RunResult> {
     const done = (): void => {
       if (watchdog) clearTimeout(watchdog)
       running.delete(child)
+      options.signal?.removeEventListener('abort', onAbort)
     }
     child.on('error', (err) => {
       done()
@@ -68,7 +95,8 @@ export function runFfmpeg(args: string[]): Promise<RunResult> {
     })
     child.on('close', (code) => {
       done()
-      if (stuck) reject(new Error('FFmpeg stopped responding while saving the file.'))
+      if (cancelled) reject(new FfmpegCancelled())
+      else if (stuck) reject(new Error('FFmpeg stopped responding while saving the file.'))
       else resolvePromise({ code, stderr })
     })
   })
@@ -119,6 +147,8 @@ export interface MediaInfo {
   width: number
   height: number
   hasAudio: boolean
+  /** The video's nominal frame rate ("tbr"), e.g. 30 or 60; 0 when unknown. */
+  frameRate: number
 }
 
 /** Reads length, picture size and whether there is sound from FFmpeg's description of a file (its log). */
@@ -129,7 +159,8 @@ export function parseMediaInfo(stderr: string): MediaInfo {
     durationSec: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0,
     width: v ? Number(v[1]) : 0,
     height: v ? Number(v[2]) : 0,
-    hasAudio: /Stream #[^\n]*Audio:/.test(stderr)
+    hasAudio: /Stream #[^\n]*Audio:/.test(stderr),
+    frameRate: Number(/Stream #[^\n]*Video:[^\n]*?([\d.]+)\s*tbr/.exec(stderr)?.[1] ?? 0) || 0
   }
 }
 

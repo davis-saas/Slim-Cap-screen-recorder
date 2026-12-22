@@ -131,6 +131,27 @@ export interface LibraryDetails {
   height: number
 }
 
+/** Pictures along a recording for the editor's timeline, evenly spaced over its length. */
+export interface TimelineStrip {
+  /** JPEG data URLs; empty when no pictures could be made. */
+  images: string[]
+  durationSec: number
+}
+
+/** A part of the original recording to keep, in seconds from its start. */
+export interface EditSegment {
+  start: number
+  end: number
+}
+
+export interface ExportProgress {
+  fileName: string
+  /** 0 to 1. */
+  fraction: number
+  /** 'encoding' while the video is being made, 'finishing' for the last step (making it playable everywhere). */
+  phase: 'preparing' | 'encoding' | 'finishing'
+}
+
 export interface RecoveryReport {
   running: boolean
   recovered: RecordingResult[]
@@ -197,6 +218,15 @@ export interface SlimCapApi {
   /** Puts the file itself on the clipboard, to paste into a folder, an email or a chat. */
   copyRecording(fileName: string): Promise<void>
 
+  /** Editor: pictures along the recording for the timeline. */
+  getTimelineStrip(fileName: string): Promise<TimelineStrip>
+  /** Saves the kept parts as a new MP4 next to the original ("… (edited).mp4"). The original is not changed. */
+  exportEdit(fileName: string, segments: EditSegment[]): Promise<LibraryItem>
+  cancelExport(): Promise<void>
+  /** Tells SlimCap whether the editor has unsaved changes, so quitting or closing the window asks first. */
+  setEditorDirty(dirty: boolean): void
+  onExportProgress(listener: (progress: ExportProgress) => void): () => void
+
   getSettings(): Promise<Settings>
   updateSettings(change: Partial<Settings>): Promise<Settings>
   onSettings(listener: (settings: Settings) => void): () => void
@@ -260,6 +290,11 @@ export const IPC = {
   renameRecording: 'library:rename',
   deleteRecording: 'library:delete',
   copyRecording: 'library:copy',
+  getTimelineStrip: 'editor:strip',
+  exportEdit: 'editor:export',
+  cancelExport: 'editor:cancel-export',
+  exportProgress: 'editor:export-progress',
+  editorDirty: 'editor:dirty',
 
   getSettings: 'settings:get',
   updateSettings: 'settings:update',

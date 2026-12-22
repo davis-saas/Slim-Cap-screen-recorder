@@ -568,7 +568,7 @@ async function finalize(rawPath: string, meta: Sidecar, recovered: boolean): Pro
   // From here on the MP4 is saved. Remove the note first, so a problem below can never make the next
   // launch "recover" the same recording a second time; the rest is tidying and best effort.
   await rm(join(workDir, `${meta.id}.json`), { force: true }).catch(() => undefined)
-  const info = await probe(filePath).catch(() => ({ durationSec: 0, width: 0, height: 0, hasAudio: false }))
+  const info = await probe(filePath).catch(() => ({ durationSec: 0, width: 0, height: 0, hasAudio: false, frameRate: 0 }))
   const size = await stat(filePath).then(
     (st) => st.size,
     () => 0

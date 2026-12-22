@@ -169,6 +169,16 @@ Each phase ends with something you can try yourself. Sizes are relative effort, 
 - Trim handles, cut sections, undo/redo.
 - Export with progress bar.
 - **Done when:** you trim both ends and cut two sections from a 10-minute recording, export it, and the result has the right length with sound still in sync.
+- How it works (as built, tested on Windows):
+  - "Edit" on a Library card, in the Library player, and on the screen after a recording.
+  - Timeline with pictures and a time ruler. Yellow handles trim the start and end ("Start here" / "End here" do the same at the playhead). Drag across a part to select it (its edges can be dragged), then Cut (or press Delete). Click a removed part to "Restore part". Undo / Redo (Ctrl+Z / Ctrl+Y, ⌘Z / ⌘⇧Z on Mac). Zoom slider or Ctrl + mouse wheel for precise cuts on long recordings. Space plays, ← → step one frame (Shift: one second), I / O set the selection's start / end at the playhead.
+  - The preview plays the result: removed parts are skipped, and it stops at the end trim.
+  - "Save as new video" makes "<name> (edited).mp4" next to the original, with a progress bar and Cancel. The original is never changed. The video is re-made (re-encoded), so every cut lands on the exact frame.
+  - Edits are kept while SlimCap stays open, also during a recording started from the tray or shortcut.
+  - Leaving with unsaved edits (Library tab, Record tab, Edit on another recording, closing or quitting SlimCap) asks first. While a video is being saved, recording is refused with a clear message. Removing the whole video is refused.
+  - Cuts are placed on whole frames, so picture and sound of every part are exactly the same length.
+- Test result (Windows): a 10-minute 1440p video with a flash and beep every second, trimmed at both ends and cut twice: expected length 7:27.25 (7:27.23 on whole frames), result 7:27.23; all 447 flashes within 0.1 ms of their beep, no drift. Saving took about 1¾ minutes; timeline pictures about 7 seconds the first time, instant after that.
+- To confirm on the Mac (Phase 2 check): saving speed on the M1 (the same video encoder runs on the processor), trackpad scrolling and zooming of the timeline, ⌘Z / ⌘⇧Z.
 
 ### Phase 6 — Packaging and polish (medium)
 - SlimCap icon, installers for Windows and Mac.

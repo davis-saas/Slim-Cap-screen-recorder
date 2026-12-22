@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   IPC,
   type BubbleConfig,
+  type ExportProgress,
   type RecorderJob,
   type RecordingState,
   type RecoveryReport,
@@ -35,6 +36,11 @@ const api: SlimCapApi = {
   renameRecording: (fileName, newName) => ipcRenderer.invoke(IPC.renameRecording, fileName, newName),
   deleteRecording: (fileName) => ipcRenderer.invoke(IPC.deleteRecording, fileName),
   copyRecording: (fileName) => ipcRenderer.invoke(IPC.copyRecording, fileName),
+  getTimelineStrip: (fileName) => ipcRenderer.invoke(IPC.getTimelineStrip, fileName),
+  exportEdit: (fileName, segments) => ipcRenderer.invoke(IPC.exportEdit, fileName, segments),
+  cancelExport: () => ipcRenderer.invoke(IPC.cancelExport),
+  setEditorDirty: (dirty) => ipcRenderer.send(IPC.editorDirty, dirty),
+  onExportProgress: (listener) => subscribe<ExportProgress>(IPC.exportProgress, listener),
 
   getSettings: () => ipcRenderer.invoke(IPC.getSettings),
   updateSettings: (change) => ipcRenderer.invoke(IPC.updateSettings, change),
