@@ -65,7 +65,8 @@ async function begin({ options, config }: RecorderJob): Promise<void> {
   const FRAME_RATE = config.frameRate === 60 ? 60 : 30
   // 1. The screen or window (the main process supplies the source the user picked).
   const display = await navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: FRAME_RATE, max: FRAME_RATE } },
+    // Capped at 4K: larger (e.g. 5K/6K Retina) gets scaled down, keeping the encoder within its limits.
+    video: { frameRate: { ideal: FRAME_RATE, max: FRAME_RATE }, width: { max: 3840 }, height: { max: 2160 } },
     audio: options.systemAudio
   })
   streams.push(display)
@@ -89,8 +90,22 @@ async function begin({ options, config }: RecorderJob): Promise<void> {
     }
   }
 
-  // 3. Mix computer sound and microphone into one sound track.
-  const audioSources = [display, mic].filter((s): s is MediaStream => !!s && s.getAudioTracks().length > 0)
+  // 3. Mix computer sound and microphone into one sound track. Only live tracks count: on a Mac where the
+  // system-audio permission is off, macOS hands over a computer-sound track that has already ended.
+  const live = (s: MediaStream | null): s is MediaStream =>
+    !!s && s.getAudioTracks().some((t) => t.readyState === 'live')
+  const hasSystemAudio = live(display)
+  const hasMic = live(mic)
+  const warnings: string[] = []
+  if (micWarning) warnings.push(micWarning)
+  if (options.systemAudio && !hasSystemAudio) {
+    warnings.push(
+      navigator.userAgent.includes('Mac')
+        ? 'Computer sound is not being recorded. Allow SlimCap under System Settings > Privacy & Security > Screen & System Audio Recording (System Audio Recording Only), then restart SlimCap.'
+        : 'Computer sound is not being recorded: the system did not provide it.'
+    )
+  }
+  const audioSources = [hasSystemAudio ? display : null, hasMic ? mic : null].filter((s): s is MediaStream => !!s)
   const tracks: MediaStreamTrack[] = [videoTrack]
   if (audioSources.length > 0) {
     audioContext = new AudioContext({ sampleRate: 48000 })
@@ -154,9 +169,9 @@ async function begin({ options, config }: RecorderJob): Promise<void> {
     width,
     height,
     frameRate,
-    hasSystemAudio: display.getAudioTracks().length > 0,
-    hasMic: !!mic && mic.getAudioTracks().length > 0,
-    ...(micWarning ? { micWarning } : {})
+    hasSystemAudio,
+    hasMic,
+    ...(warnings.length > 0 ? { soundWarning: warnings.join(' ') } : {})
   })
   if (stopping) {
     releaseAll()

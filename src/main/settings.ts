@@ -10,7 +10,8 @@ const DEFAULTS: Settings = {
   saveFolder: '',
   frameRate: 30,
   quality: 'standard',
-  shortcut: process.platform === 'darwin' ? 'Alt+Shift+R' : 'Alt+Shift+R',
+  // macOS 15 refuses global shortcuts made only of Option/Shift, so the Mac default uses Control (⌃⌥R).
+  shortcut: process.platform === 'darwin' ? 'Ctrl+Option+R' : 'Alt+Shift+R',
   countdown: true,
   closeToTray: true,
   lastSourceId: null,

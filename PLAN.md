@@ -31,7 +31,7 @@ It is written from scratch. It does not reuse Cap's code, name or logo, so none 
 - Computer audio (what you hear through the speakers): on or off. Mixed with the microphone into one sound track.
 - Webcam bubble: an optional camera window that floats on the screen and is recorded as part of it. You can drag it anywhere, including onto the other display. Three shapes (circle, rounded square, wide 16:9 rounded rectangle) and any size by dragging its corner handle (added after Phase 3 at your request).
 - 3-second countdown, then a small floating bar with timer, pause/resume, stop, and discard.
-- Start and stop with a keyboard shortcut (default Alt+Shift+R, changeable) or from the tray / menu bar icon.
+- Start and stop with a keyboard shortcut (default Alt+Shift+R on Windows, Control+Option+R on Mac, changeable) or from the tray / menu bar icon.
 - No time limit. The recording is written to disk every second while it runs, so a one-hour recording uses no more memory than a one-minute one, and a crash or power cut loses at most the last second.
 
 **After you stop**
@@ -129,14 +129,16 @@ Each phase ends with something you can try yourself. Sizes are relative effort, 
 - Copy the project folder to the Mac with a USB stick or a shared network folder, **leaving out** the `node_modules`, `out` and `dist` folders (they hold Windows-only programs). The version history travels inside the folder.
 - Install the developer tools on the Mac (Node.js 22.12 or newer, Apple-silicon version, and Apple's free command-line tools; one-time).
 - Run `npm ci` on the Mac. It needs internet once: it downloads the Mac version of Electron, and the first Mac installer build downloads two more packaging tools. Nothing of SlimCap is uploaded.
-- Computer audio: Electron's built-in method works only on Windows. On the Mac, expect to build a different way (Apple's own screen-capture audio on recent macOS); this is planned work, not a rare fallback.
-- Keeping SlimCap's own window out of the video: the Windows method does not work with recent macOS screen capture. On the Mac, hide the main window while recording a display and offer Stop from the menu bar icon and a keyboard shortcut (brought forward from Phase 3 for the Mac).
-- Screen Recording permission: detect when macOS has not granted it yet and explain how to turn it on, instead of showing an empty list.
+- Computer audio (code written, to be confirmed on the Mac): Electron 39+ records computer sound on macOS 14.2 or newer through Apple's audio tap, the same call as on Windows. Older macOS shows "Needs macOS 14.2 or newer" next to the switch. If macOS withholds the sound, the recording screen says so instead of saving silent video.
+- Keeping SlimCap out of the video (code written): recent macOS records every window, so on the Mac the main window is hidden during a recording, the control bar goes on a display you are not recording (or is left out when there is only one), and Stop, Pause and the time are in the menu bar icon. The countdown is gone before recording begins. The webcam bubble is meant to be in the video, as on Windows.
+- Permissions (code written): when Screen Recording is blocked, SlimCap explains the steps with Open System Settings and Restart SlimCap buttons, instead of an empty list. Microphone and camera access are asked for when you pick one, not in the middle of a recording.
+- The Mac app keeps its Dock icon and menu (Copy, Paste, Quit) while the floating windows are open.
+- **First open on the Mac** (unsigned app): drag SlimCap to Applications, then right-click it > Open > Open. On recent macOS, if it still refuses, go to System Settings > Privacy & Security and click Open Anyway. If macOS says the app is "damaged", run `xattr -dr com.apple.quarantine /Applications/SlimCap.app` in Terminal once.
+- After each new SlimCap build, macOS may forget the Screen Recording permission: remove SlimCap from the list with the minus button, add it again, and restart SlimCap.
 - Run the same recording core there.
-- Add the Mac permission prompts (Screen Recording, Microphone, Camera).
-- Confirm multi-display and computer audio on your macOS version.
+- Confirm multi-display, computer audio, the control bar placement and the permission screens on your macOS version.
 - **Done when:** the Phase 1 checks pass on the Mac. Doing this early means Mac problems surface before the rest is built on top.
-- Phase 3 was built first (on Windows) at your choice, so the Mac check also covers it: the countdown, control bar, webcam bubble, menu bar icon and shortcut. On the Mac the control bar and countdown will show in the video until the Mac way of hiding them is done.
+- Phase 3 was built first (on Windows) at your choice, so the Mac check also covers it: the countdown, control bar, webcam bubble, menu bar icon and shortcut. The Mac way of keeping them out of the video is now written (see above) and is checked here.
 
 ### Phase 3 — Recording comfort (medium) — built and tested on Windows
 - Countdown, floating control bar, pause/resume, discard.
@@ -177,7 +179,7 @@ The polish look, share links and auto-zoom follow in the order listed in section
 
 | Risk | What it would mean | Plan |
 |---|---|---|
-| Computer-audio capture on Mac needs its own approach (Electron's built-in method is Windows-only) | No speaker sound in Mac recordings until that is built | Planned in Phase 2: Apple's screen-capture audio on recent macOS, or a small Mac-only helper; mic-only as last resort. |
+| Computer-audio capture on Mac works only on macOS 14.2 or newer (Electron's audio tap) | No speaker sound in recordings on older macOS | The switch says so; mic still works. A small Mac-only helper would be needed for older systems. |
 | Hiding the control bar from the recording is unreliable on recent macOS | The bar could appear in Mac recordings | On Mac the controls move to the menu bar icon and shortcut if hiding fails. |
 | The built-in recorder's smoothness at high resolution and 60 fps depends on the graphics chip | Dropped frames in fast-moving content | Measured in Phase 1. Fallback: a second capture engine on Windows using FFmpeg directly. |
 | Mac app is not signed by Apple (it gets a free "ad-hoc" signature so Apple-silicon Macs will open it) | A warning on first open, and macOS asks for screen-recording permission again after every new build or update | Fine for personal use. Removed by an Apple Developer account (99 USD per year) if it becomes annoying. |

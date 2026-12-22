@@ -97,6 +97,20 @@ button:disabled {
   color: #f2dca8;
 }
 
+.banner.permission {
+  align-items: flex-start;
+  border: 1px solid #5a4a24;
+  border-radius: 10px;
+  margin: 0 0 16px;
+  text-align: left;
+}
+
+.banner.permission ol {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+
 .warning-text {
   color: #f2dca8;
   margin: 0;

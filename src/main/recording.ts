@@ -10,8 +10,9 @@ import type {
   RecoveryReport
 } from '../shared/api'
 import { finishToMp4, probe } from './ffmpeg'
-import { barContents, closeCountdown, displayFor, hideBar, runCountdown, showBar } from './panels'
+import { barContents, barDisplayFor, closeCountdown, displayFor, hideBar, runCountdown, showBar } from './panels'
 import { ensureRecordingDirs, inProgressDir, preloadPath } from './paths'
+import { askMediaAccess, isMac, mediaAccess, SCREEN_ACCESS_STEPS, systemAudioSupported } from './platform'
 import { mediaUrl } from './protocol'
 import { assertSender, pageUrl } from './security'
 import { getSettings } from './settings'
@@ -55,9 +56,13 @@ interface ActiveSession {
   finishing: boolean
   discard: boolean
   countdown: { done: Promise<void>; cancel: () => void } | null
-  /** The main window was minimised by SlimCap when the recording began. */
+  /** The main window was minimised (Windows) or hidden (Mac) by SlimCap when the recording began. */
   minimizedMain: boolean
+  hiddenMain: boolean
 }
+
+/** How long to wait for more of the recording after Stop, counted from the last piece that arrived. */
+const STOP_WAIT_MS = 15000
 
 let state: RecordingState = { status: 'idle' }
 let active: ActiveSession | null = null
@@ -86,7 +91,7 @@ export function initRecording(mainWindowGetter: () => BrowserWindow | null): voi
       callback(null)
       return
     }
-    const wantsSystemAudio = s.options.systemAudio && request.audioRequested && process.platform === 'win32'
+    const wantsSystemAudio = s.options.systemAudio && request.audioRequested && systemAudioSupported()
     callback({
       video: { id: s.source.id, name: s.source.name },
       ...(wantsSystemAudio ? { audio: 'loopback' as const } : {})
@@ -135,7 +140,7 @@ function makeId(): string {
 
 /**
  * Keeps SlimCap's own main window out of the video. Reliable on Windows.
- * On recent macOS, screen capture ignores this (ScreenCaptureKit), so Phase 2 must hide the window on Mac instead.
+ * Recent macOS ignores it (ScreenCaptureKit records such windows anyway), so on Mac start() hides the window.
  */
 function hideMainWindowFromCapture(hidden: boolean): void {
   const win = getMainWindow()
@@ -147,6 +152,7 @@ function revealMainWindow(s: ActiveSession, focus: boolean): void {
   const win = getMainWindow()
   if (!win || win.isDestroyed()) return
   if (s.minimizedMain && win.isMinimized()) win.restore()
+  if (s.hiddenMain && !win.isVisible()) win.show()
   if (focus) {
     win.show()
     win.focus()
@@ -166,7 +172,18 @@ export async function start(options: RecordingOptions): Promise<void> {
 
   let source: FoundSource | null
   try {
+    // Looking the source up is also what makes macOS ask for screen access the first time.
     source = await findSource(options.sourceId)
+    if (isMac) {
+      // macOS reports "not allowed" until access is granted and SlimCap restarted (it cannot tell "never asked"
+      // apart), so this check comes after the lookup above has had the chance to show the system's prompt.
+      // A refusal must be explained, not end in a video of only the desktop wallpaper.
+      if (mediaAccess('screen') !== 'granted') throw new Error(SCREEN_ACCESS_STEPS)
+      // Show the microphone prompt now, before the countdown, rather than over the recording.
+      if (options.micDeviceId !== null && mediaAccess('microphone') === 'not-determined') {
+        await askMediaAccess('microphone')
+      }
+    }
     if (!source) throw new Error('That screen or window is no longer available. Refresh the list and pick again.')
     await ensureRecordingDirs()
   } catch (err) {
@@ -218,7 +235,8 @@ export async function start(options: RecordingOptions): Promise<void> {
     finishing: false,
     discard: false,
     countdown: null,
-    minimizedMain: false
+    minimizedMain: false,
+    hiddenMain: false
   }
   active = s
 
@@ -233,11 +251,17 @@ export async function start(options: RecordingOptions): Promise<void> {
     20000 + COUNTDOWN_SECONDS * 1000
   )
 
-  // Move the main window out of the way (it is left out of the video anyway on Windows).
+  // Move the main window out of the way. On Windows it is left out of the video anyway; on Mac it would be
+  // recorded, so it is hidden completely (a minimised window could be brought back from the Dock by accident).
   const main = getMainWindow()
-  if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized()) {
-    main.minimize()
-    s.minimizedMain = true
+  if (main && !main.isDestroyed() && main.isVisible()) {
+    if (isMac) {
+      main.hide()
+      s.hiddenMain = true
+    } else if (!main.isMinimized()) {
+      main.minimize()
+      s.minimizedMain = true
+    }
   }
 
   // The countdown runs while the capture page gets the screen ready, so recording starts right on "go".
@@ -272,13 +296,22 @@ export async function stop(): Promise<void> {
     await abort(s, null)
     return
   }
-  if (s.finishing) return
+  // Already stopping (a second press, or the shortcut and the bar together): nothing more to do.
+  if (s.finishing || s.stopTimer) return
   setState({ status: 'finishing', sourceName: s.source.name })
   if (!s.window.isDestroyed()) s.window.webContents.send('recorder:stop')
-  // If the capture page never confirms, save whatever reached the disk.
+  armStopTimer(s)
+}
+
+/**
+ * If the capture page never confirms the end, save whatever reached the disk. The wait restarts with
+ * every piece that still arrives, so a slow disk catching up is not cut off.
+ */
+function armStopTimer(s: ActiveSession): void {
+  if (s.stopTimer) clearTimeout(s.stopTimer)
   s.stopTimer = setTimeout(() => {
     if (active === s) void finish(s, null)
-  }, 15000)
+  }, STOP_WAIT_MS)
 }
 
 /** Ends the recording without keeping anything. */
@@ -327,7 +360,11 @@ export async function onRecorderStarted(event: IpcMainInvokeEvent, info: Recorde
   const s = sessionFor(event)
   if (s.file || s.rawPath || s.finishing) return
   // The capture page is ready; recording begins when the countdown reaches zero.
-  if (s.countdown) await s.countdown.done
+  if (s.countdown) {
+    await s.countdown.done
+    // Mac records SlimCap's own windows: give the screen a moment to redraw without the countdown.
+    if (isMac) await new Promise((r) => setTimeout(r, 150))
+  }
   if (active !== s || s.finishing) return
   if (s.startTimer) clearTimeout(s.startTimer)
   const ext = /matroska/i.test(info.mimeType) ? '.mkv' : '.webm'
@@ -357,7 +394,9 @@ export async function onRecorderStarted(event: IpcMainInvokeEvent, info: Recorde
     return
   }
   s.file = handle
-  showBar(displayFor(s.source.displayId))
+  // The control bar, unless it would end up in the video (Mac, recording the display it would sit on).
+  const barDisplay = barDisplayFor(s.source)
+  if (barDisplay) showBar(barDisplay)
   setState({
     status: 'recording',
     sourceName: s.source.name,
@@ -367,7 +406,7 @@ export async function onRecorderStarted(event: IpcMainInvokeEvent, info: Recorde
     bytes: 0,
     hasSystemAudio: info.hasSystemAudio,
     hasMic: info.hasMic,
-    ...(typeof info.micWarning === 'string' ? { micWarning: info.micWarning.slice(0, 300) } : {})
+    ...(typeof info.soundWarning === 'string' ? { soundWarning: info.soundWarning.slice(0, 600) } : {})
   })
 }
 
@@ -378,6 +417,8 @@ export async function onRecorderChunk(event: IpcMainInvokeEvent, data: unknown):
   try {
     await s.file.write(bytes)
     s.bytes += bytes.byteLength
+    // Still arriving after Stop: wait for the rest.
+    if (s.stopTimer && !s.finishing) armStopTimer(s)
   } catch (err) {
     // Usually a full disk. Stop and keep what was written.
     s.writeError = err as Error
@@ -396,8 +437,11 @@ export async function onRecorderStopped(event: IpcMainInvokeEvent): Promise<void
 
 export async function onRecorderFailed(event: IpcMainInvokeEvent, message: string): Promise<void> {
   const s = sessionFor(event)
-  if (s.file) await finish(s, message)
-  else await abort(s, String(message))
+  let text = String(message).slice(0, 600)
+  // macOS refused the screen: explain how to allow it instead of showing the system's terse error.
+  if (isMac && !s.file && /NotAllowedError|Permission denied|not allowed/i.test(text)) text = SCREEN_ACCESS_STEPS
+  if (s.file) await finish(s, text)
+  else await abort(s, text)
 }
 
 function toBytes(data: unknown): Uint8Array {
@@ -513,12 +557,24 @@ async function finalize(rawPath: string, meta: Sidecar, recovered: boolean): Pro
   const filePath = join(destDir, fileName)
   // Written under a temporary name so a half-finished MP4 never appears in the folder.
   const temp = join(workDir, `${meta.id}.finishing.mp4`)
-  await finishToMp4(rawPath, temp, meta.reencodeVideo)
+  try {
+    await finishToMp4(rawPath, temp, meta.reencodeVideo)
+  } catch (err) {
+    // Don't leave a half-written file taking up space in the hidden folder.
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw err
+  }
   await rename(temp, filePath)
-  const info = await probe(filePath)
-  const { size } = await stat(filePath)
-  await rm(rawPath, { force: true })
-  await rm(join(workDir, `${meta.id}.json`), { force: true })
+  // From here on the MP4 is saved. Remove the note first, so a problem below can never make the next
+  // launch "recover" the same recording a second time; the rest is tidying and best effort.
+  await rm(join(workDir, `${meta.id}.json`), { force: true }).catch(() => undefined)
+  const info = await probe(filePath).catch(() => ({ durationSec: 0, width: 0, height: 0, hasAudio: false }))
+  const size = await stat(filePath).then(
+    (st) => st.size,
+    () => 0
+  )
+  // A raw file left behind here (e.g. locked by a virus scanner) is cleared by the next recovery run.
+  await rm(rawPath, { force: true }).catch(() => undefined)
   return {
     fileName,
     filePath,
@@ -567,10 +623,27 @@ export function recoverInterrupted(): Promise<void> {
   return recoveryPromise
 }
 
+/**
+ * Raw files whose note is gone belong to recordings that were already saved (the note is removed as soon
+ * as the MP4 exists), but whose raw file could not be deleted at the time. They are safe to remove.
+ */
+async function removeOrphanRawFiles(dir: string, entries: string[]): Promise<void> {
+  const noted = new Set(entries.filter((f) => f.endsWith('.json')).map((f) => basename(f, '.json')))
+  for (const f of entries) {
+    const m = /^(.+)\.(mkv|webm)$/.exec(f)
+    if (!m) continue
+    const id = m[1]!
+    if (noted.has(id) || (active && active.id === id) || beingSaved.has(id)) continue
+    await rm(join(dir, f), { force: true }).catch(() => undefined)
+  }
+}
+
 async function runRecovery(): Promise<void> {
   await ensureRecordingDirs()
   const dir = inProgressDir()
-  const notes = (await readdir(dir)).filter((f) => f.endsWith('.json'))
+  const entries = await readdir(dir)
+  const notes = entries.filter((f) => f.endsWith('.json'))
+  await removeOrphanRawFiles(dir, entries)
   if (notes.length === 0) return
   publishRecovery({ running: true, recovered: [], failed: [] })
   const recovered: RecordingResult[] = []
@@ -601,6 +674,9 @@ async function runRecovery(): Promise<void> {
         }
         recovered.push(await finalize(rawPath, meta, true))
       } catch (err) {
+        // Note gone meanwhile: a recording that finished normally while this run was going through the list.
+        // (Any other missing file, e.g. FFmpeg itself, is a real failure and is reported.)
+        if (!(await stat(notePath).then(() => true, () => false))) continue
         console.error('Recovery failed for', note, err)
         failed.push(`${basename(note, '.json')} (kept in ${dir})`)
       }

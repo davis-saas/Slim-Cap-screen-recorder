@@ -6,13 +6,19 @@ export interface AppInfo {
   name: string
   version: string
   platform: string
-  /** True where Electron can capture computer audio (Windows only for now). */
+  /** True where computer sound can be recorded (Windows; Mac from macOS 14.2). */
   systemAudioSupported: boolean
+  /** Why computer sound is unavailable, shown next to the switch; null when it is available. */
+  systemAudioNote: string | null
   /** Where recordings are saved right now. */
   recordingsDir: string
   /** Why the saved shortcut is not working right now (e.g. another app took it), or null. */
   shortcutError: string | null
 }
+
+/** The macOS privacy switches SlimCap needs. */
+export type PrivacyKind = 'screen' | 'microphone' | 'camera'
+export type MediaAccess = 'granted' | 'denied' | 'restricted' | 'not-determined' | 'unknown'
 
 export interface Settings {
   /** Empty means the default (Videos\SlimCap or Movies/SlimCap). */
@@ -97,8 +103,8 @@ export type RecordingState =
       bytes: number
       hasSystemAudio: boolean
       hasMic: boolean
-      /** Why the microphone is missing, when one was chosen but could not be opened. */
-      micWarning?: string
+      /** Why the microphone or computer sound is missing, when one was chosen but could not be recorded. */
+      soundWarning?: string
     }
   | { status: 'finishing'; sourceName: string }
   | { status: 'done'; result: RecordingResult }
@@ -118,7 +124,7 @@ export interface RecorderStartedInfo {
   frameRate: number
   hasSystemAudio: boolean
   hasMic: boolean
-  micWarning?: string
+  soundWarning?: string
 }
 
 export interface ShortcutResult {
@@ -170,6 +176,12 @@ export interface SlimCapApi {
   suspendShortcut(suspend: boolean): Promise<void>
   /** Turns the webcam bubble on (with a camera) or off (null). */
   setCamera(deviceId: string | null): Promise<void>
+  /** Mac: shows the system's microphone/camera prompt now (once), instead of in the middle of a recording. */
+  requestMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean>
+  /** Mac: opens System Settings at the right privacy page. */
+  openPrivacySettings(kind: PrivacyKind): Promise<void>
+  /** Quits and reopens SlimCap (macOS applies a new screen permission only after a restart). */
+  relaunch(): Promise<void>
 
   /** Used only by the webcam bubble window. */
   bubble: {
@@ -220,6 +232,9 @@ export const IPC = {
   setShortcut: 'settings:set-shortcut',
   suspendShortcut: 'settings:suspend-shortcut',
   setCamera: 'camera:set',
+  requestMediaAccess: 'permission:request',
+  openPrivacySettings: 'permission:open-settings',
+  relaunch: 'app:relaunch',
 
   bubbleConfig: 'bubble:config',
   bubbleSetShape: 'bubble:set-shape',

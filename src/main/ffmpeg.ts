@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import ffmpegStatic from 'ffmpeg-static'
 
 /**
@@ -19,17 +19,58 @@ interface RunResult {
   stderr: string
 }
 
+/** FFmpeg prints progress about twice a second; this long without a word means it is stuck. */
+const SILENCE_LIMIT_MS = 90_000
+
+const running = new Set<ChildProcess>()
+
+/** Stops every FFmpeg SlimCap started (used when quitting gives up waiting). */
+export function killAllFfmpeg(): void {
+  for (const child of running) child.kill()
+}
+
 /** Runs FFmpeg (spawn, never fork: SlimCap's security settings block fork). Keeps the last 64 KB of its log. */
 export function runFfmpeg(args: string[]): Promise<RunResult> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(ffmpegPath(), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+    running.add(child)
     let stderr = ''
+    let stuck = false
+    let watchdog: NodeJS.Timeout | null = null
+    const arm = (): void => {
+      if (watchdog) clearTimeout(watchdog)
+      watchdog = setTimeout(() => {
+        stuck = true
+        child.kill()
+      }, SILENCE_LIMIT_MS)
+    }
+    arm()
     child.stderr.setEncoding('utf8')
+    let secondPass = false
     child.stderr.on('data', (text: string) => {
       stderr = (stderr + text).slice(-65536)
+      // "faststart" then rewrites the whole file silently, which can take minutes for a long recording on a
+      // slow drive; that is not a hang, so the watchdog stands down for it (quitting still has its own limit).
+      if (!secondPass && /Starting second pass/.test(stderr.slice(-4096))) {
+        secondPass = true
+        if (watchdog) clearTimeout(watchdog)
+        watchdog = null
+      }
+      if (!secondPass) arm()
     })
-    child.on('error', reject)
-    child.on('close', (code) => resolvePromise({ code, stderr }))
+    const done = (): void => {
+      if (watchdog) clearTimeout(watchdog)
+      running.delete(child)
+    }
+    child.on('error', (err) => {
+      done()
+      reject(err)
+    })
+    child.on('close', (code) => {
+      done()
+      if (stuck) reject(new Error('FFmpeg stopped responding while saving the file.'))
+      else resolvePromise({ code, stderr })
+    })
   })
 }
 
@@ -39,8 +80,9 @@ export function runFfmpeg(args: string[]): Promise<RunResult> {
  * Other video codecs are re-encoded to H.264.
  */
 export async function finishToMp4(input: string, output: string, reencodeVideo: boolean): Promise<void> {
+  // H.264 needs an even width and height; a recorded window can be any size, so trim one pixel if needed.
   const video = reencodeVideo
-    ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']
+    ? ['-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']
     : ['-c:v', 'copy']
   const args = [
     '-hide_banner',

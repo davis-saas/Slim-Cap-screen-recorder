@@ -1,6 +1,28 @@
 import { desktopCapturer, screen } from 'electron'
 import type { CaptureSource } from '../shared/api'
 
+/**
+ * desktopCapturer can hang (seen on macOS while its permission prompt is open or after a permission change),
+ * which would leave "Looking for screens…" up forever. Give up after a while with an explanation.
+ */
+function getSources(options: Electron.SourcesOptions): Promise<Electron.DesktopCapturerSource[]> {
+  let timer: NodeJS.Timeout | null = null
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new Error(
+          process.platform === 'darwin'
+            ? 'The screens could not be listed. If macOS asked for Screen Recording access, allow it, then quit and reopen SlimCap.'
+            : 'The screens could not be listed. Try Refresh.'
+        )
+      )
+    }, 20_000)
+  })
+  return Promise.race([desktopCapturer.getSources(options), timeout]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
+
 /** Names from the last listing, so a recording can be labelled with what the user picked. */
 const lastNames = new Map<string, string>()
 
@@ -9,7 +31,7 @@ const lastNames = new Map<string, string>()
  * Displays come first, the main display at the top, then left to right.
  */
 export async function listSources(excludeIds: string[]): Promise<CaptureSource[]> {
-  const sources = await desktopCapturer.getSources({
+  const sources = await getSources({
     types: ['screen', 'window'],
     thumbnailSize: { width: 480, height: 480 },
     fetchWindowIcons: false
@@ -71,7 +93,7 @@ export interface FoundSource {
 /** Confirms the source still exists (a window may have closed) and returns its id and name. */
 export async function findSource(id: string): Promise<FoundSource | null> {
   const type = id.startsWith('screen:') ? 'screen' : 'window'
-  const sources = await desktopCapturer.getSources({ types: [type], thumbnailSize: { width: 0, height: 0 } })
+  const sources = await getSources({ types: [type], thumbnailSize: { width: 0, height: 0 } })
   const found = sources.find((s) => s.id === id)
   if (!found) return null
   return {

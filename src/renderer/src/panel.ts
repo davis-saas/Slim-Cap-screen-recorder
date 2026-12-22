@@ -170,8 +170,6 @@ function bubble(): void {
   const BORDER_PX = 3 // matches the .bubble-video border
   let shape: BubbleShape = 'circle'
   let drawToken = 0
-  let framesDrawn = 0
-  ;(window as unknown as { bubbleFrames: () => number }).bubbleFrames = () => framesDrawn
 
   const drawFrame = (): void => {
     const dpr = window.devicePixelRatio || 1
@@ -207,7 +205,6 @@ function bubble(): void {
     const sh = h / s
     ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, w, h)
     ctx.restore()
-    framesDrawn++
   }
 
   const startDrawing = (): void => {

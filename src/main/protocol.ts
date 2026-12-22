@@ -50,8 +50,19 @@ function insideRoot(root: string, rel: string): string | null {
 
 const notFound = (): Response => new Response('Not found', { status: 404 })
 
+/** A malformed address (e.g. a stray %) must give "not found", not an error. */
+function decodePath(path: string): string | null {
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    return null
+  }
+}
+
 async function serveApp(url: URL): Promise<Response> {
-  const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html'
+  const decoded = decodePath(url.pathname)
+  if (decoded === null) return notFound()
+  const rel = decoded.replace(/^\/+/, '') || 'index.html'
   const file = insideRoot(rendererDir(), rel)
   if (!file) return notFound()
   try {
@@ -65,7 +76,7 @@ async function serveApp(url: URL): Promise<Response> {
 }
 
 async function serveMedia(url: URL, request: Request): Promise<Response> {
-  const name = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+  const name = decodePath(url.pathname.replace(/^\/+/, ''))
   // Only files sitting directly in the recordings folder, and only MP4s.
   if (!name || /[\\/]/.test(name) || extname(name).toLowerCase() !== '.mp4') return notFound()
   const file = insideRoot(recordingsDir(), name)

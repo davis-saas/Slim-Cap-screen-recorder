@@ -143,7 +143,7 @@ export default function App(): React.JSX.Element {
         body = <ReviewView result={state.result} />
         break
       case 'error':
-        body = <ErrorView message={state.message} />
+        body = <ErrorView message={state.message} info={info} />
         break
     }
   }
@@ -202,7 +202,7 @@ function SetupView({ info, settings }: { info: AppInfo | null; settings: Setting
         return (list.find((s) => s.isPrimary) ?? list[0])?.id ?? null
       })
     } catch (err) {
-      setLoadError((err as Error).message)
+      setLoadError(cleanError(err))
     }
     // Only on open and Refresh: a later change of the remembered source must not move the current pick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -250,7 +250,8 @@ function SetupView({ info, settings }: { info: AppInfo | null; settings: Setting
     <div className="setup">
       <div className="setup-scroll">
         <SectionHeader title="Displays" action={<button className="link" onClick={() => void refresh()}>Refresh</button>} />
-        {loadError && <p className="error-text">Could not list screens: {loadError}</p>}
+        {info && <ScreenAccessHelp info={info} messages={[loadError, startError]} />}
+        {loadError && !isScreenAccessMessage(loadError) && <p className="error-text">Could not list screens: {loadError}</p>}
         {sources === null && !loadError && <p className="muted">Looking for screens…</p>}
         <div className="grid screens">
           {screens.map((s) => (
@@ -278,6 +279,8 @@ function SetupView({ info, settings }: { info: AppInfo | null; settings: Setting
             onChange={(e) => {
               const v = e.target.value
               void api.updateSettings({ micDeviceId: v === NO_MIC ? null : v })
+              // Mac: the system asks once for microphone access; better now than when Record is pressed.
+              if (v !== NO_MIC && info?.platform === 'darwin') void api.requestMediaAccess('microphone')
             }}
           >
             <option value={NO_MIC}>No microphone</option>
@@ -320,11 +323,11 @@ function SetupView({ info, settings }: { info: AppInfo | null; settings: Setting
             onChange={(e) => void api.updateSettings({ systemAudio: e.target.checked })}
           />
           <span>Computer sound</span>
-          {info && !info.systemAudioSupported && <small>Coming to Mac in a later phase</small>}
+          {info?.systemAudioNote && <small>{info.systemAudioNote}</small>}
         </label>
 
         <div className="spacer" />
-        {startError && <p className="error-text inline">{startError}</p>}
+        {startError && !isScreenAccessMessage(startError) && <p className="error-text inline">{startError}</p>}
         <button className="record" disabled={!selected || starting} onClick={() => void record()}>
           <span className="record-dot" />
           Record
@@ -434,7 +437,7 @@ function RecordingView({
       <p className="muted">
         {state.sourceName} · {sound || 'no sound'} · {formatBytes(state.bytes)}
       </p>
-      {state.micWarning && <p className="warning-text">{state.micWarning}</p>}
+      {state.soundWarning && <p className="warning-text">{state.soundWarning}</p>}
       <div className="rec-buttons">
         <button
           className="secondary"
@@ -470,9 +473,9 @@ function RecordingView({
         </button>
       </div>
       <p className="hint">
-        {platform === 'win32'
-          ? 'The control bar at the bottom of the screen and this window are left out of the recording.'
-          : 'Minimise this window if it is on the screen you are recording.'}
+        {platform === 'darwin'
+          ? 'Stop, pause and the time are also in the menu bar icon. On a Mac the control bar only appears on a display you are not recording.'
+          : 'The control bar at the bottom of the screen and this window are left out of the recording.'}
       </p>
     </div>
   )
@@ -513,11 +516,54 @@ function ReviewView({ result }: { result: RecordingResult }): React.JSX.Element 
   )
 }
 
-function ErrorView({ message }: { message: string }): React.JSX.Element {
+/** The steps the main process sends when macOS blocks screen recording (see SCREEN_ACCESS_STEPS). */
+function isScreenAccessMessage(message: string | null): boolean {
+  return !!message && message.includes('Screen & System Audio Recording') && message.includes('not letting SlimCap')
+}
+
+/**
+ * Mac only: when macOS blocks screen recording, explain it with buttons for System Settings and a restart
+ * (macOS only applies a new screen permission after SlimCap restarts).
+ */
+function ScreenAccessHelp({ info, messages }: { info: AppInfo; messages: Array<string | null> }): React.JSX.Element | null {
+  const [restartError, setRestartError] = useState<string | null>(null)
+  // Shown only after a real attempt was refused: macOS reports "not allowed" even before it has asked.
+  if (info.platform !== 'darwin' || !messages.some(isScreenAccessMessage)) return null
+  return (
+    <div className="banner warn permission">
+      <div>
+        <strong>SlimCap needs permission to record the screen.</strong>
+        <ol>
+          <li>Click Open System Settings and turn on SlimCap under Screen &amp; System Audio Recording.</li>
+          <li>
+            Already on? This happens after installing a new version: select SlimCap, remove it with the minus (−)
+            button, and add it again with plus (+).
+          </li>
+          <li>Click Restart SlimCap.</li>
+        </ol>
+        {restartError && <p className="error-text small">{restartError}</p>}
+      </div>
+      <div className="row">
+        <button className="secondary small" onClick={() => void api.openPrivacySettings('screen')}>
+          Open System Settings
+        </button>
+        <button
+          className="primary small"
+          onClick={() => void api.relaunch().catch((err) => setRestartError(cleanError(err)))}
+        >
+          Restart SlimCap
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ErrorView({ message, info }: { message: string; info: AppInfo | null }): React.JSX.Element {
+  const access = isScreenAccessMessage(message)
   return (
     <div className="center">
-      <h1 className="busy-title">Something went wrong</h1>
-      <p className="error-text pre">{message}</p>
+      <h1 className="busy-title">{access ? 'Screen recording is blocked' : 'Something went wrong'}</h1>
+      {access && info ? <ScreenAccessHelp info={info} messages={[message]} /> : <p className="error-text pre">{message}</p>}
       <button className="primary" onClick={() => void api.resetRecordingState()}>
         Back
       </button>
@@ -634,7 +680,7 @@ function ShortcutField({
   }
 
   const shownError = error ?? startupError
-  const modifierNames = platform === 'darwin' ? 'Command, Control or Option' : 'Ctrl, Alt or the Windows key'
+  const modifierNames = platform === 'darwin' ? 'Command or Control' : 'Ctrl, Alt or the Windows key'
 
   return (
     <div className="setting-control column">
@@ -658,7 +704,8 @@ function ShortcutField({
             const acc = acceleratorFrom(e, platform)
             if (!acc) return
             // Shift alone is not enough: it would take capital letters away from every other app.
-            const hasModifier = e.ctrlKey || e.altKey || e.metaKey
+            // macOS 15 also refuses Option alone, so on Mac it must include Command or Control.
+            const hasModifier = platform === 'darwin' ? e.ctrlKey || e.metaKey : e.ctrlKey || e.altKey || e.metaKey
             if (!hasModifier && !/^F\d+$/.test(acc)) {
               setError(`Use ${modifierNames} together with a key (Shift can be added; F-keys work alone).`)
               return

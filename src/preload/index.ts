@@ -38,6 +38,9 @@ const api: SlimCapApi = {
   setShortcut: (accelerator) => ipcRenderer.invoke(IPC.setShortcut, accelerator),
   suspendShortcut: (suspend) => ipcRenderer.invoke(IPC.suspendShortcut, suspend),
   setCamera: (deviceId) => ipcRenderer.invoke(IPC.setCamera, deviceId),
+  requestMediaAccess: (kind) => ipcRenderer.invoke(IPC.requestMediaAccess, kind),
+  openPrivacySettings: (kind) => ipcRenderer.invoke(IPC.openPrivacySettings, kind),
+  relaunch: () => ipcRenderer.invoke(IPC.relaunch),
 
   bubble: {
     onConfig: (listener) => {

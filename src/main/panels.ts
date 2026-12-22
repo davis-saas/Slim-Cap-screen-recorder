@@ -1,4 +1,4 @@
-import { BrowserWindow, screen, type Display, type WebContents } from 'electron'
+import { app, BrowserWindow, screen, type Display, type WebContents } from 'electron'
 import {
   BUBBLE_MAX_WIDTH,
   BUBBLE_MIN_WIDTH,
@@ -7,10 +7,19 @@ import {
   type BubbleShape
 } from '../shared/api'
 import { preloadPath } from './paths'
+import { isMac } from './platform'
 import { pageUrl } from './security'
+import type { FoundSource } from './sources'
 
 // The small floating windows: the 3-2-1 countdown, the control bar, and the webcam bubble.
-// The countdown and bar are left out of recordings (Windows); the bubble is meant to be recorded.
+// On Windows the countdown and bar are left out of recordings. Recent macOS records every window, so on Mac
+// the bar goes on a display that is not being recorded (or is not shown); the bubble is meant to be recorded.
+
+/** Set once SlimCap is quitting; until then the floating windows cannot be closed by keyboard (Alt+F4, Cmd+W). */
+let appQuitting = false
+app.on('before-quit', () => {
+  appQuitting = true
+})
 
 const BAR_WIDTH = 340
 const BAR_HEIGHT = 56
@@ -36,6 +45,11 @@ function panelWindow(bounds: Electron.Rectangle, opts: { focusable: boolean; pag
     skipTaskbar: true,
     alwaysOnTop: true,
     focusable: opts.focusable,
+    // Mac: the first click works even while another app is in front (otherwise it only activates SlimCap).
+    acceptFirstMouse: true,
+    // Mac: a panel window can float over other apps' full-screen spaces without turning SlimCap into a
+    // Dock-less background app (see skipTransformProcessType below).
+    ...(isMac ? { type: 'panel' } : {}),
     webPreferences: {
       preload: preloadPath(),
       contextIsolation: true,
@@ -44,11 +58,33 @@ function panelWindow(bounds: Electron.Rectangle, opts: { focusable: boolean; pag
       backgroundThrottling: false
     }
   })
-  // Above everything else, including full-screen apps.
+  // Above everything else, including full-screen apps (on Mac thanks to the panel type). skipTransformProcessType
+  // keeps macOS from turning SlimCap into a Dock-less background app (removing its Dock icon and menu bar).
   win.setAlwaysOnTop(true, 'screen-saver')
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
+  // SlimCap opens and closes these itself (destroy() skips this); a keyboard close would leave it out of step.
+  win.on('close', (event) => {
+    if (!appQuitting) event.preventDefault()
+  })
   void win.loadURL(`${pageUrl('panel')}#${opts.page}`)
   return win
+}
+
+/**
+ * Where the control bar goes for a recording, or null for no bar.
+ * Windows: on the recorded display (the bar is left out of the video).
+ * Mac: the bar would be in the video, so for a display recording it goes on another display if there is one,
+ * and otherwise is not shown (Stop and Pause are then in the menu bar icon and on the shortcut).
+ */
+export function barDisplayFor(source: FoundSource): Display | null {
+  const recorded = displayFor(source.displayId)
+  if (!isMac || !source.id.startsWith('screen:')) return recorded
+  const others = screen.getAllDisplays().filter((d) => d.id !== recorded.id)
+  if (others.length === 0) return null
+  // Prefer the display with the mouse on it, else the main one, else any other.
+  const cursor = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  const primary = screen.getPrimaryDisplay()
+  return others.find((d) => d.id === cursor.id) ?? others.find((d) => d.id === primary.id) ?? others[0]!
 }
 
 /** The display a recording is on: the chosen screen, or for a window, the display under the mouse. */

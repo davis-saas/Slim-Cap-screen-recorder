@@ -21,7 +21,10 @@ electronFuses:
   runAsNode: false
   enableNodeOptionsEnvironmentVariable: false
   enableNodeCliInspectArguments: false
-  enableCookieEncryption: true
+  # SlimCap keeps no cookies or logins. Encryption would put SlimCap into the Mac Keychain, which asks for the
+  # password again after every unsigned update.
+  enableCookieEncryption: false
+  grantFileProtocolExtraPrivileges: false
   onlyLoadAppFromAsar: true
   enableEmbeddedAsarIntegrityValidation: true
 

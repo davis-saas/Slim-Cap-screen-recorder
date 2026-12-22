@@ -6,6 +6,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  Menu,
   Notification,
   session,
   shell,
@@ -13,8 +14,18 @@ import {
   type IpcMainInvokeEvent
 } from 'electron'
 import { IPC, type AppInfo, type RecordingOptions, type Settings, type ShortcutResult } from '../shared/api'
+import { killAllFfmpeg } from './ffmpeg'
 import { bubbleContents, barContents, moveBubble, panelSourceIds, resizeBubble, setBubble } from './panels'
 import { ensureRecordingDirs, preloadPath, recordingsDir } from './paths'
+import {
+  askMediaAccess,
+  isMac,
+  mediaAccess,
+  openPrivacySettings,
+  SCREEN_ACCESS_STEPS,
+  systemAudioNote,
+  systemAudioSupported
+} from './platform'
 import { handleScheme, registerScheme } from './protocol'
 import {
   discard,
@@ -120,6 +131,19 @@ function assertFrom(event: IpcMainInvokeEvent | IpcMainEvent, ...allowed: Array<
   assertSender(event as IpcMainInvokeEvent, match)
 }
 
+/**
+ * The installed app gets a plain menu: on Mac the app, Edit and Window menus (so Cmd+C/V/Q/W work),
+ * on Windows none. Electron's default menu would offer Reload and Developer Tools.
+ */
+function installAppMenu(): void {
+  if (!app.isPackaged) return
+  if (isMac) {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]))
+  } else {
+    Menu.setApplicationMenu(null)
+  }
+}
+
 // ---- starting from the tray or shortcut ----
 
 /** Set while a tray/shortcut start is still looking for the screen, so a second press cancels it. */
@@ -141,7 +165,7 @@ async function startWithLastChoices(): Promise<void> {
     await start({
       sourceId: source.id,
       micDeviceId: s.micDeviceId,
-      systemAudio: process.platform === 'win32' && s.systemAudio
+      systemAudio: systemAudioSupported() && s.systemAudio
     })
   } catch (err) {
     // Problems inside start() are already on screen; anything earlier is put there now.
@@ -217,12 +241,23 @@ function applyShortcut(accelerator: string): string | null {
     }
   }
   setTrayShortcutLabel(registeredShortcut)
+  if (isMac && !/(Command|Cmd|Ctrl|Control)/.test(accelerator)) {
+    return `${accelerator} could not be used: macOS only allows shortcuts that include Command or Control.`
+  }
   return `${accelerator} could not be used. Another app may already use it; try a different combination.`
 }
 
 // ---- webcam bubble ----
 
 function applyCamera(s: Settings): void {
+  // Mac: ask for camera access first (once), so the system prompt appears now and the bubble opens after it.
+  if (s.cameraDeviceId !== null && isMac && mediaAccess('camera') === 'not-determined') {
+    void askMediaAccess('camera').then(() => {
+      const now = getSettings()
+      if (now.cameraDeviceId !== null && mediaAccess('camera') !== 'not-determined') applyCamera(now)
+    })
+    return
+  }
   const used = setBubble(
     s.cameraDeviceId !== null ? { deviceId: s.cameraDeviceId, shape: s.bubbleShape, width: s.bubbleWidth } : null
   )
@@ -250,7 +285,8 @@ function registerIpc(): void {
       name: app.getName(),
       version: app.getVersion(),
       platform: process.platform,
-      systemAudioSupported: process.platform === 'win32',
+      systemAudioSupported: systemAudioSupported(),
+      systemAudioNote: systemAudioNote(),
       recordingsDir: recordingsDir(),
       shortcutError
     }
@@ -258,7 +294,12 @@ function registerIpc(): void {
   ipcMain.handle(IPC.listSources, (event) => {
     assertFrom(event, mainContents())
     const own = mainWindow ? [mainWindow.getMediaSourceId()] : []
-    return listSources([...own, ...panelSourceIds()])
+    // Listing is what makes macOS ask for screen access the first time (and add SlimCap to its list).
+    // Only afterwards is "not allowed" a real refusal; without access the list shows just the wallpaper.
+    return listSources([...own, ...panelSourceIds()]).then((list) => {
+      if (isMac && mediaAccess('screen') !== 'granted') throw new Error(SCREEN_ACCESS_STEPS)
+      return list
+    })
   })
   ipcMain.handle(IPC.startRecording, (event, options: RecordingOptions) => {
     assertFrom(event, mainContents())
@@ -388,6 +429,22 @@ function registerIpc(): void {
     if (deviceId !== null && (typeof deviceId !== 'string' || deviceId.length > 300)) throw new Error('Invalid camera')
     applyCamera(updateSettings({ cameraDeviceId: deviceId }))
   })
+  ipcMain.handle(IPC.requestMediaAccess, (event, kind: unknown) => {
+    assertFrom(event, mainContents())
+    if (kind !== 'microphone' && kind !== 'camera') throw new Error('Invalid permission')
+    return askMediaAccess(kind)
+  })
+  ipcMain.handle(IPC.openPrivacySettings, (event, kind: unknown) => {
+    assertFrom(event, mainContents())
+    if (kind !== 'screen' && kind !== 'microphone' && kind !== 'camera') throw new Error('Invalid permission')
+    openPrivacySettings(kind)
+  })
+  ipcMain.handle(IPC.relaunch, (event) => {
+    assertFrom(event, mainContents())
+    if (isBusy()) throw new Error('SlimCap can restart once the current recording is saved.')
+    app.relaunch()
+    app.quit()
+  })
 
   // Requests from the webcam bubble.
   ipcMain.handle(IPC.bubbleSetShape, (event, shape: unknown) => {
@@ -431,6 +488,10 @@ function registerIpc(): void {
 }
 
 // Only one copy of SlimCap runs at a time; opening it again brings the existing window forward.
+// Mac computer sound: use Apple's audio tap (macOS 14.2+) for Electron's 'loopback' capture. Electron 39+ already
+// does by default; switched on explicitly so it does not depend on that default. Must be set before the app is ready.
+if (isMac) app.commandLine.appendSwitch('enable-features', 'MacCatapSystemAudioLoopbackCapture')
+
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
@@ -440,6 +501,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
+    installAppMenu()
 
     loadSettings()
     handleScheme()
@@ -470,21 +532,43 @@ if (!app.requestSingleInstanceLock()) {
     void recoverInterrupted()
 
     // Mac: clicking the Dock icon with no window open reopens it.
-    app.on('activate', showMainWindow)
+    // Mac: clicking the Dock icon while recording would put the window into the video; the menu bar icon
+    // (Open SlimCap) still opens it on purpose.
+    app.on('activate', () => {
+      const st = getState().status
+      if (st === 'starting' || st === 'recording' || st === 'countdown') return
+      showMainWindow()
+    })
   })
 
   // Quitting while recording, saving or recovering: finish the file first, then quit.
   // Every quit attempt is held back while busy; the last one goes through once all work is done.
+  // If saving hangs, SlimCap still quits after 2 minutes: the raw recording stays on disk and is
+  // finished on the next launch.
+  const QUIT_WAIT_MS = 120_000
   let quitting = false
+  let forceQuit = false
   app.on('before-quit', (event) => {
     quitRequested = true
-    if (!isBusy() && !isRecovering()) return
+    if (forceQuit || (!isBusy() && !isRecovering())) return
     event.preventDefault()
     if (quitting) return
     quitting = true
-    void stop()
-      .then(() => Promise.all([whenSettled(), whenRecoveryDone()]))
+    let timer: NodeJS.Timeout | null = null
+    const gaveUp = new Promise<'timeout'>((r) => {
+      timer = setTimeout(() => r('timeout'), QUIT_WAIT_MS)
+    })
+    const done = stop().then(() => Promise.all([whenSettled(), whenRecoveryDone()]))
+    void Promise.race([done, gaveUp])
+      .then((outcome) => {
+        if (outcome === 'timeout') {
+          forceQuit = true
+          killAllFfmpeg()
+        }
+      })
+      .catch(() => undefined)
       .finally(() => {
+        if (timer) clearTimeout(timer)
         // If something new started meanwhile, this quit goes round again and stops that too.
         quitting = false
         app.quit()
