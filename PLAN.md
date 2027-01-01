@@ -182,7 +182,7 @@ Each phase ends with something you can try yourself. Sizes are relative effort, 
 
 ### Phase 6 — Packaging and polish (medium)
 - SlimCap icon, installers for Windows and Mac.
-- Get the project onto the Mac from the private GitHub repository (github.com/davis-saas/slimcap, made 2026-12-23 at your request), run `npm ci`, and build the Mac installer there with `npm run dist:mac`.
+- Get the project onto the Mac from the GitHub repository (github.com/davis-saas/Slim-Cap-screen-recorder), run `npm ci`, and build the Mac installer there with `npm run dist:mac`.
 - Clear messages when something goes wrong (disk full, microphone unplugged, permission denied).
 - A full run-through of every check above on both systems.
 - **Done when:** a fresh install on each computer records, edits and exports with no developer tools involved.
